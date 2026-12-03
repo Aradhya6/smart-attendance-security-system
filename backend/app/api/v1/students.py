@@ -3,7 +3,7 @@ Student management endpoints.
 """
 import uuid
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from backend.app.core.deps import get_db, require_role
@@ -53,6 +53,21 @@ async def list_students(
         page=page,
         size=size,
     )
+
+
+@router.get("/me", response_model=StudentResponse)
+async def get_my_student_profile(
+    current_user: User = Depends(require_role("STUDENT")),
+    db: Session = Depends(get_db),
+) -> StudentResponse:
+    """Return the linked student profile for the authenticated STUDENT user."""
+    if current_user.student_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No student profile is linked to this account.",
+        )
+    service = StudentService(db)
+    return service.get_student(current_user.student_id)
 
 
 @router.get("/{student_id}", response_model=StudentResponse)

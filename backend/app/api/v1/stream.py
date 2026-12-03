@@ -33,7 +33,7 @@ def get_preview_webcam(camera_index: int = 0) -> WebcamSource:
 @router.post("/stream/ticket", response_model=StreamTicketResponse)
 async def generate_stream_ticket(
     payload: StreamTicketRequest,
-    current_user: User = Depends(require_role("ADMIN", "OPERATOR")),
+    current_user: User = Depends(require_role("ADMIN", "OPERATOR", "SECURITY")),
 ) -> StreamTicketResponse:
     """Generate a single-use, 60-second ticket for camera stream access."""
     ticket = session_manager.create_stream_ticket(

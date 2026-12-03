@@ -89,6 +89,26 @@ class Settings(BaseSettings):
     # Timezone
     app_timezone: str = "Asia/Kolkata"
 
+    # Security pipeline defaults (used by SecurityVisionPipeline)
+    default_camera_id: str = "00000000-0000-0000-0000-000000000000"
+    default_camera_location: str = "Main Entrance"
+    alert_dedup_window_seconds: int = 10
+
+    # Email / SMTP (Password Reset OTP)
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
+    otp_expiry_seconds: int = 300
+    otp_resend_cooldown_seconds: int = 60
+    otp_max_attempts: int = 5
+
+    # Optional provisioning code to gate ADMIN self-signup when set
+    admin_signup_code: str = ""
+
     @property
     def cors_origins_list(self) -> List[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
@@ -111,3 +131,8 @@ class Settings(BaseSettings):
 @lru_cache()
 def get_settings() -> Settings:
     return Settings()
+
+
+# Module-level alias so that ``from backend.app.core.config import settings``
+# works throughout the codebase.  The object is the same lru_cache singleton.
+settings: Settings = get_settings()

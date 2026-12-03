@@ -13,6 +13,7 @@ from backend.app.models.detection_event import DetectionEvent
 from backend.app.models.security_alert import SecurityAlert
 from backend.app.models.audit_log import AuditLog
 from backend.app.models.system_setting import SystemSetting
+from backend.app.models.password_reset_otp import PasswordResetOTP
 
 __all__ = [
     "User",
@@ -26,4 +27,5 @@ __all__ = [
     "SecurityAlert",
     "AuditLog",
     "SystemSetting",
+    "PasswordResetOTP",
 ]

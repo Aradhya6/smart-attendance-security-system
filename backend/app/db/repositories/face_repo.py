@@ -68,6 +68,18 @@ def deactivate_for_student(db: Session, student_id: uuid.UUID) -> int:
     return result.rowcount
 
 
+def deactivate_for_blacklist(db: Session, blacklist_entry_id: uuid.UUID) -> int:
+    """Soft-deactivate all active embeddings for a blacklist entry."""
+    result = db.execute(
+        update(FaceEmbedding)
+        .where(FaceEmbedding.blacklist_entry_id == blacklist_entry_id)
+        .where(FaceEmbedding.is_active.is_(True))
+        .values(is_active=False)
+        .execution_options(synchronize_session="fetch")
+    )
+    return result.rowcount
+
+
 def delete_for_student(db: Session, student_id: uuid.UUID) -> int:
     """Hard-delete all embeddings for a student."""
     result = db.execute(
@@ -93,6 +105,7 @@ def nearest(
 ) -> List[Tuple[Optional[uuid.UUID], Optional[uuid.UUID], float]]:
     """
     Find k nearest active embeddings by cosine similarity.
+    Filters out embeddings belonging to inactive students or inactive blacklist entries.
     similarity = 1 - cosine_distance.
     """
     try:
@@ -103,11 +116,17 @@ def nearest(
     vec_list = query_vector.tolist()
     rows = db.execute(
         text("""
-            SELECT student_id, blacklist_entry_id,
-                   1 - (embedding <=> CAST(:q AS vector)) AS similarity
-            FROM face_embeddings
-            WHERE is_active = true
-            ORDER BY embedding <=> CAST(:q AS vector)
+            SELECT fe.student_id, fe.blacklist_entry_id,
+                   1 - (fe.embedding <=> CAST(:q AS vector)) AS similarity
+            FROM face_embeddings fe
+            LEFT JOIN students s ON s.id = fe.student_id
+            LEFT JOIN blacklist_entries b ON b.id = fe.blacklist_entry_id
+            WHERE fe.is_active = true
+              AND (
+                  (fe.student_id IS NOT NULL AND s.status = 'ACTIVE')
+                  OR (fe.blacklist_entry_id IS NOT NULL AND b.status = 'ACTIVE')
+              )
+            ORDER BY fe.embedding <=> CAST(:q AS vector)
             LIMIT :k
         """),
         {"q": str(vec_list), "k": k},

@@ -1,0 +1,5 @@
+project-includes = ["backend", "scripts"]
+project-excludes = ["**/.git/**", "**/__pycache__/**", "**/*.backup"]
+search-path = ["."]
+python-interpreter-path = "C:\\Users\\Manasa\\miniconda3\\envs\\smart-attendance\\python.exe"
+python-version = "3.11"

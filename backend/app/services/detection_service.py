@@ -52,6 +52,10 @@ class DetectionService:
                 return
             self._cache[cache_key] = time.time()
 
+        # detection_events.event_type CHECK constraint allows RECOGNIZED | UNKNOWN | BLACKLISTED
+        db_event_type = "RECOGNIZED" if kind == "STUDENT" else kind
+        student_uuid = getattr(face_result, "_student_uuid", None)
+
         # bbox as list of ints for ARRAY(SmallInteger)
         bbox: Optional[List[int]] = None
         if face_result.bbox:
@@ -66,20 +70,21 @@ class DetectionService:
                 db.execute(
                     text("""
                         INSERT INTO detection_events
-                            (camera_id, event_type, similarity, bbox, track_id, occurred_at, created_at)
+                            (camera_id, event_type, student_id, similarity, bbox, track_id, occurred_at, created_at)
                         VALUES
-                            (:camera_id, :event_type, :similarity, :bbox, :track_id, NOW(), NOW())
+                            (:camera_id, :event_type, CAST(:student_id AS uuid), :similarity, :bbox, :track_id, NOW(), NOW())
                     """),
                     {
                         "camera_id": str(camera_id),
-                        "event_type": kind,
+                        "event_type": db_event_type,
+                        "student_id": str(student_uuid) if student_uuid else None,
                         "similarity": face_result.similarity,
                         "bbox": bbox,
                         "track_id": track_id,
                     },
                 )
                 db.commit()
-                logger.debug("DetectionEvent: kind=%s track=%s camera=%s", kind, track_id, camera_id)
+                logger.debug("DetectionEvent: kind=%s db_type=%s track=%s camera=%s", kind, db_event_type, track_id, camera_id)
             except Exception as exc:
                 db.rollback()
                 logger.warning("DetectionService DB write failed: %s", exc)

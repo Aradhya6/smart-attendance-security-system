@@ -171,6 +171,9 @@ class SecurityTrack:
     first_seen: float = field(default_factory=time.time)
     last_seen: float = field(default_factory=time.time)
     consecutive_frames: int = 1
+    person_id: Optional[str] = None
+    student_uuid: Optional[uuid.UUID] = None
+    blacklist_entry_id: Optional[uuid.UUID] = None
 
     @property
     def centroid(self) -> Tuple[float, float]:
@@ -244,6 +247,9 @@ class SecurityTracker:
                 track.kind = detection["kind"]
                 track.person_name = detection["person_name"]
                 track.similarity = detection["similarity"]
+                track.person_id = detection.get("person_id")
+                track.student_uuid = detection.get("student_uuid")
+                track.blacklist_entry_id = detection.get("blacklist_entry_id")
                 track.last_seen = now
                 track.consecutive_frames += 1
 
@@ -258,6 +264,9 @@ class SecurityTracker:
                     kind=detection["kind"],
                     person_name=detection["person_name"],
                     similarity=detection["similarity"],
+                    person_id=detection.get("person_id"),
+                    student_uuid=detection.get("student_uuid"),
+                    blacklist_entry_id=detection.get("blacklist_entry_id"),
                 )
 
         self._prune(now)

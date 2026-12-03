@@ -19,17 +19,26 @@ class CameraManager:
     def __init__(self) -> None:
         self._workers: Dict[uuid.UUID, object] = {}  # camera_id → CameraWorker
 
-    def start_worker(self, camera_id: uuid.UUID, db: Session, session_label: Optional[str] = None) -> str:
-        """Start a worker for the given camera. Raises ValueError if already running."""
+    def start_worker(
+        self,
+        camera_id: uuid.UUID,
+        db: Session,
+        session_label: Optional[str] = None,
+        mode: str = "attendance",
+    ) -> str:
+        """Start a worker for the given camera in 'attendance' or 'security' mode."""
         from backend.app.cameras.webcam import WebcamSource
         from backend.app.cameras.worker import CameraWorker, RUNNING
         from backend.app.core.config import get_settings
         from backend.app.models.camera import Camera
         from backend.app.models.student import Student
         from backend.app.vision.model_registry import ModelRegistry
-        from backend.app.vision.pipeline import VisionPipeline
-        from backend.app.db.repositories.face_repo import count_active_for_student
+        from backend.app.vision.pipeline import SecurityVisionPipeline, VisionPipeline
         from backend.app.api.v1.stream import get_preview_webcam
+
+        mode = (mode or "attendance").strip().lower()
+        if mode not in ("attendance", "security"):
+            raise ValueError(f"Unsupported worker mode: {mode}")
 
         if camera_id in self._workers:
             w = self._workers[camera_id]
@@ -43,21 +52,29 @@ class CameraManager:
         if camera is None:
             raise ValueError(f"Camera {camera_id} not found")
 
-        # Build student label cache using actual Student model attributes (status, name)
-        students = db.query(Student).filter(Student.status == "ACTIVE").all()
-        student_cache = {s.id: (s.student_id, s.name) for s in students}
-
-        # Build pipeline
         registry = ModelRegistry.instance()
         from backend.app.db.session import SessionLocal
-        pipeline = VisionPipeline(
-            db_session_factory=SessionLocal,
-            threshold=settings.recognition_threshold,
-            margin=settings.recognition_margin,
-            top_k=settings.top_k,
-            registry=registry,
-            student_id_cache=student_cache,
-        )
+
+        if mode == "security":
+            pipeline = SecurityVisionPipeline(
+                db_session_factory=SessionLocal,
+                threshold=settings.recognition_threshold,
+                margin=settings.recognition_margin,
+                top_k=settings.top_k,
+                registry=registry,
+            )
+        else:
+            # Build student label cache using actual Student model attributes (status, name)
+            students = db.query(Student).filter(Student.status == "ACTIVE").all()
+            student_cache = {s.id: (s.student_id, s.name) for s in students}
+            pipeline = VisionPipeline(
+                db_session_factory=SessionLocal,
+                threshold=settings.recognition_threshold,
+                margin=settings.recognition_margin,
+                top_k=settings.top_k,
+                registry=registry,
+                student_id_cache=student_cache,
+            )
 
         # Source
         try:
@@ -79,21 +96,30 @@ class CameraManager:
             camera_id=camera_id,
             source=source,
             pipeline=pipeline,
+            mode=mode,
+            camera_location=camera.location,
         )
 
-        # Wire attendance handler with session_label
-        from backend.app.services.attendance_service import AttendanceService
-        att_service = AttendanceService(session_label=session_label)
-        worker.add_observer(att_service.handle_confirmed)
+        if mode == "attendance":
+            # Wire attendance handler with session_label
+            from backend.app.services.attendance_service import AttendanceService
+            att_service = AttendanceService(session_label=session_label)
+            worker.add_observer(att_service.handle_confirmed)
 
-        # Wire detection event handler (Phase 17)
-        from backend.app.services.detection_service import DetectionService
-        det_service = DetectionService()
-        worker.add_observer(det_service.handle_observation)
+            # Wire detection event handler (Phase 17)
+            from backend.app.services.detection_service import DetectionService
+            det_service = DetectionService()
+            worker.add_observer(det_service.handle_observation)
 
         worker.start()
         self._workers[camera_id] = worker
-        logger.info("CameraManager: started worker for camera %s (session=%s)", camera_id, session_label or "DEFAULT")
+        logger.info(
+            "CameraManager: started %s worker for camera %s (location=%s, session=%s)",
+            mode,
+            camera_id,
+            camera.location,
+            session_label or "DEFAULT",
+        )
         return worker.status
 
     def stop_worker(self, camera_id: uuid.UUID) -> str:
@@ -112,6 +138,7 @@ class CameraManager:
                 "status": w.status,
                 "fps": round(w.fps, 1),
                 "last_error": w.last_error,
+                "mode": getattr(w, "mode", "attendance"),
             }
             for cid, w in self._workers.items()
         ]

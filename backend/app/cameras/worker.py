@@ -57,13 +57,17 @@ class CameraWorker:
         self,
         camera_id: uuid.UUID,
         source: CameraSource,
-        pipeline,  # VisionPipeline
+        pipeline,  # VisionPipeline or SecurityVisionPipeline
         on_confirmed: Optional[List[Callable]] = None,
+        mode: str = "attendance",
+        camera_location: str = "",
     ) -> None:
         self.camera_id = camera_id
         self.source = source
         self.pipeline = pipeline
         self._on_confirmed: List[Callable] = on_confirmed or []
+        self._mode = mode
+        self._camera_location = camera_location
 
         settings = get_settings()
         self._process_every = settings.process_every_n_frames
@@ -100,6 +104,10 @@ class CameraWorker:
     @property
     def last_error(self) -> Optional[str]:
         return self._last_error
+
+    @property
+    def mode(self) -> str:
+        return self._mode
 
     def get_jpeg(self) -> Optional[bytes]:
         with self._jpeg_lock:
@@ -180,18 +188,25 @@ class CameraWorker:
 
             if frame_count % self._process_every == 0:
                 try:
-                    face_results = self.pipeline.process(frame)
-                    tracked = self._tracker.update(face_results)
-                    annotated = draw_faces(frame.copy(), tracked)
+                    if self._mode == "security":
+                        annotated, _events = self.pipeline.process_frame(
+                            frame,
+                            camera_id=str(self.camera_id),
+                            camera_location=self._camera_location or "Security Camera",
+                        )
+                    else:
+                        face_results = self.pipeline.process(frame)
+                        tracked = self._tracker.update(face_results)
+                        annotated = draw_faces(frame.copy(), tracked)
 
-                    # Notify confirmed tracks
-                    for track_id, result, confirmed in tracked:
-                        if confirmed:
-                            for cb in self._on_confirmed:
-                                try:
-                                    cb(track_id, result, self.camera_id)
-                                except Exception as exc:
-                                    logger.warning("Observer error: %s", exc)
+                        # Notify confirmed tracks
+                        for track_id, result, confirmed in tracked:
+                            if confirmed:
+                                for cb in self._on_confirmed:
+                                    try:
+                                        cb(track_id, result, self.camera_id)
+                                    except Exception as exc:
+                                        logger.warning("Observer error: %s", exc)
 
                 except Exception as exc:
                     logger.warning("Pipeline error: %s", exc)

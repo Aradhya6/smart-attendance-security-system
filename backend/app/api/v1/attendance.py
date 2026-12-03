@@ -107,6 +107,64 @@ def list_attendance(
     ]
 
 
+@router.get("/me", response_model=List[AttendanceRecordSchema])
+def my_attendance(
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
+    size: int = Query(100, ge=1, le=200),
+    current_user: User = Depends(require_role("STUDENT")),
+    db: Session = Depends(get_db),
+) -> List[AttendanceRecordSchema]:
+    """Return attendance records scoped strictly to the authenticated STUDENT user."""
+    if current_user.student_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No student profile is linked to this account.",
+        )
+
+    conditions = ["ar.student_id = CAST(:student_uuid AS uuid)"]
+    params: dict = {"student_uuid": str(current_user.student_id), "limit": size}
+
+    if from_date:
+        conditions.append("ar.attendance_date >= :from_date")
+        params["from_date"] = from_date
+    if to_date:
+        conditions.append("ar.attendance_date <= :to_date")
+        params["to_date"] = to_date
+
+    where = " AND ".join(conditions)
+    rows = db.execute(
+        text(f"""
+            SELECT ar.id, ar.student_id, s.student_id as sid, s.name as full_name,
+                   ar.attendance_date, ar.session_label, ar.marked_at,
+                   ar.status, ar.similarity, ar.method, ar.camera_id
+            FROM attendance_records ar
+            JOIN students s ON s.id = ar.student_id
+            WHERE {where}
+            ORDER BY ar.marked_at DESC
+            LIMIT :limit
+        """),
+        params,
+    ).fetchall()
+
+    return [
+        AttendanceRecordSchema(
+            id=str(r.id),
+            student_uuid=str(r.student_id),
+            student_id=r.sid,
+            full_name=r.full_name,
+            attendance_date=r.attendance_date,
+            session_label=r.session_label,
+            marked_at=r.marked_at,
+            status=r.status,
+            similarity=float(r.similarity),
+            method=r.method,
+            camera_id=str(r.camera_id),
+        )
+        for r in rows
+    ]
+
+
 @router.get("/recent", response_model=List[AttendanceRecordSchema])
 def recent_attendance(
     limit: int = Query(20, ge=1, le=100),

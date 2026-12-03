@@ -46,3 +46,4 @@ class WorkerStateSchema(BaseModel):
     status: str = Field(..., description="STOPPED | STARTING | RUNNING | ERROR")
     fps: Optional[float] = None
     last_error: Optional[str] = None
+    mode: str = Field("attendance", description="attendance | security")

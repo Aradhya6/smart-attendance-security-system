@@ -64,13 +64,19 @@ def identify_image(
 def start_worker(
     camera_id: uuid.UUID,
     session_label: Optional[str] = Query(None, description="Active attendance session label"),
-    current_user: User = Depends(require_role("ADMIN")),
+    mode: str = Query("attendance", pattern="^(attendance|security)$", description="Worker mode: attendance or security"),
+    current_user: User = Depends(require_role("ADMIN", "SECURITY")),
     db: Session = Depends(get_db),
 ):
+    if current_user.role == "SECURITY" and mode != "security":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: SECURITY role can only start workers in security mode",
+        )
     from backend.app.cameras.manager import camera_manager
     try:
-        state = camera_manager.start_worker(camera_id, db, session_label=session_label)
-        return {"camera_id": str(camera_id), "status": state}
+        state = camera_manager.start_worker(camera_id, db, session_label=session_label, mode=mode)
+        return {"camera_id": str(camera_id), "status": state, "mode": mode}
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except RuntimeError as exc:
@@ -83,16 +89,22 @@ def start_worker(
 @router.post("/workers/{camera_id}/stop", status_code=200)
 def stop_worker(
     camera_id: uuid.UUID,
-    current_user: User = Depends(require_role("ADMIN")),
+    current_user: User = Depends(require_role("ADMIN", "SECURITY")),
 ):
     from backend.app.cameras.manager import camera_manager
+    worker = camera_manager.get_worker(camera_id)
+    if current_user.role == "SECURITY" and worker is not None and getattr(worker, "mode", "attendance") != "security":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: SECURITY role can only stop security camera workers",
+        )
     state = camera_manager.stop_worker(camera_id)
     return {"camera_id": str(camera_id), "status": state}
 
 
 @router.get("/workers", response_model=List[WorkerStateSchema])
 def list_workers(
-    current_user: User = Depends(require_role("ADMIN", "OPERATOR")),
+    current_user: User = Depends(require_role("ADMIN", "OPERATOR", "SECURITY")),
 ):
     from backend.app.cameras.manager import camera_manager
     return camera_manager.list_workers()
@@ -100,7 +112,7 @@ def list_workers(
 
 @router.get("/cameras")
 def list_recognition_cameras(
-    current_user: User = Depends(require_role("ADMIN", "OPERATOR")),
+    current_user: User = Depends(require_role("ADMIN", "OPERATOR", "SECURITY")),
     db: Session = Depends(get_db),
 ):
     """Fetch registered cameras (convenience alias for /cameras)."""

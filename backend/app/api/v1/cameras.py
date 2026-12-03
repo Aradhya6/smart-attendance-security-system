@@ -27,7 +27,7 @@ class CameraResponse(BaseModel):
 
 @router.get("", response_model=List[CameraResponse])
 def list_cameras(
-    current_user: User = Depends(require_role("ADMIN", "OPERATOR")),
+    current_user: User = Depends(require_role("ADMIN", "OPERATOR", "SECURITY")),
     db: Session = Depends(get_db),
 ) -> List[CameraResponse]:
     """Fetch registered cameras from PostgreSQL; seed Laptop Webcam if empty."""

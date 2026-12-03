@@ -17,7 +17,7 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
 @router.get("/summary")
 def dashboard_summary(
-    current_user: User = Depends(require_role("ADMIN", "OPERATOR")),
+    current_user: User = Depends(require_role("ADMIN", "OPERATOR", "SECURITY")),
     db: Session = Depends(get_db),
 ) -> dict:
     """

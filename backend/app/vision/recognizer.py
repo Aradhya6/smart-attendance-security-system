@@ -1,147 +1,44 @@
 
-"""Face recognition components for Attendance and Security."""
+"""Face recognition components for Attendance and Security.
+
+Security and Attendance recognition both use InsightFace ArcFace embeddings
+and PostgreSQL pgvector nearest-neighbor search. Histogram-based recognition
+has been retired.
+"""
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-import cv2
 import numpy as np
+from sqlalchemy import text
 
-from ..core.config import settings
-from ..db.session import get_registered_persons, get_blacklist
+from ..core.config import get_settings as _get_settings
+from ..db.session import SessionLocal
+from .embedder import embed_face
 
 logger = logging.getLogger(__name__)
 
 
-# ============================================================
-# SECURITY RECOGNIZER
-# Uses histogram embeddings and security database records.
-# ============================================================
-
 def cosine_similarity(vec_a: np.ndarray, vec_b: np.ndarray) -> float:
-    dot = np.dot(vec_a, vec_b)
-    norm_a = np.linalg.norm(vec_a)
-    norm_b = np.linalg.norm(vec_b)
+    a = np.asarray(vec_a, dtype=np.float32)
+    b = np.asarray(vec_b, dtype=np.float32)
+    if a.shape != b.shape:
+        raise ValueError(f"Vector dimensions differ: {a.shape} vs {b.shape}")
+    norm_a = float(np.linalg.norm(a))
+    norm_b = float(np.linalg.norm(b))
 
-    if norm_a == 0 or norm_b == 0:
+    if norm_a < 1e-12 or norm_b < 1e-12:
         return 0.0
 
-    return float(dot / (norm_a * norm_b))
-
-
-class FaceRecognizer:
-    def __init__(self, threshold: float = settings.FACE_MATCH_THRESHOLD):
-        self.threshold = threshold
-
-    def extract_embedding(self, face_chip: np.ndarray) -> List[float]:
-        """Extract a normalized 512-dimensional histogram embedding."""
-
-        if face_chip is None or face_chip.size == 0:
-            return [0.0] * 512
-
-        gray = (
-            cv2.cvtColor(face_chip, cv2.COLOR_BGR2GRAY)
-            if len(face_chip.shape) == 3
-            else face_chip
-        )
-        resized = cv2.resize(gray, (64, 64))
-
-        blocks = []
-
-        for r in range(4):
-            for c in range(4):
-                block = resized[
-                    r * 16:(r + 1) * 16,
-                    c * 16:(c + 1) * 16,
-                ]
-                hist = cv2.calcHist(
-                    [block], [0], None, [32], [0, 256]
-                ).flatten()
-                blocks.append(hist)
-
-        embedding = np.concatenate(blocks)
-        norm = np.linalg.norm(embedding)
-
-        if norm > 0:
-            embedding = embedding / norm
-
-        return embedding.tolist()
-
-    def identify(self, face_chip: np.ndarray) -> Dict[str, Any]:
-        """Identify a face against blacklist and registered persons."""
-
-        embedding = np.array(self.extract_embedding(face_chip))
-
-        best_similarity = -1.0
-        match_kind = "UNKNOWN"
-        match_id = None
-        match_name = "Unknown Person"
-
-        # Check blacklist first.
-        active_blacklist = get_blacklist(status="ACTIVE")
-
-        for blk in active_blacklist:
-            emb_json = blk.get("embedding_json")
-
-            if emb_json:
-                try:
-                    ref_emb = np.array(json.loads(emb_json))
-                    sim = cosine_similarity(embedding, ref_emb)
-
-                    if sim > best_similarity:
-                        best_similarity = sim
-
-                        if sim >= self.threshold:
-                            match_kind = "BLACKLISTED"
-                            match_id = blk["id"]
-                            match_name = blk["full_name"]
-
-                except Exception:
-                    logger.exception("Invalid blacklist embedding")
-
-        # Check registered persons if not blacklisted.
-        if match_kind != "BLACKLISTED":
-            active_students = get_registered_persons(status="ACTIVE")
-
-            for std in active_students:
-                emb_json = std.get("embedding_json")
-
-                if emb_json:
-                    try:
-                        ref_emb = np.array(json.loads(emb_json))
-                        sim = cosine_similarity(embedding, ref_emb)
-
-                        if sim > best_similarity and sim >= self.threshold:
-                            best_similarity = sim
-                            match_kind = "STUDENT"
-                            match_id = std["person_id"]
-                            match_name = std["name"]
-
-                    except Exception:
-                        logger.exception("Invalid registered-person embedding")
-
-        similarity_score = max(
-            0.0,
-            best_similarity if best_similarity > 0 else 0.25,
-        )
-
-        return {
-            "kind": match_kind,
-            "person_id": match_id,
-            "person_name": match_name,
-            "similarity": round(similarity_score, 3),
-            "is_suspicious": match_kind in ("UNKNOWN", "BLACKLISTED"),
-            "embedding": embedding.tolist(),
-        }
+    return float(np.dot(a, b) / (norm_a * norm_b))
 
 
 # ============================================================
-# ATTENDANCE RECOGNIZER
+# SHARED RECOGNITION DATA STRUCTURES & DECISION LOGIC
 # Uses InsightFace embeddings and pgvector search results.
 # ============================================================
 
@@ -190,7 +87,7 @@ def aggregate_candidates(
 
     for sid, blid, sim in raw_results:
         key = (sid, blid)
-        scores[key] = max(scores.get(key, -1.0), sim)
+        scores[key] = max(scores.get(key, -1.0), float(sim))
 
     candidates = [
         IdentityCandidate(
@@ -239,3 +136,127 @@ def decide(
             break
 
     return True, best.kind, best
+
+
+class FaceRecognizer:
+    """ArcFace + pgvector face recognizer for single-face identification.
+
+    Note: ``SecurityVisionPipeline`` invokes ``embed_face()``,
+    ``face_repo.nearest()``, ``aggregate_candidates()``, and ``decide()``
+    directly; this class is provided as a clean ArcFace-backed facade for
+    callers that expect ``FaceRecognizer.identify(frame, detected_face)``.
+    """
+
+    def __init__(
+        self,
+        threshold: Optional[float] = None,
+        margin: Optional[float] = None,
+        top_k: Optional[int] = None,
+        db_session_factory=None,
+        registry=None,
+    ) -> None:
+        settings = _get_settings()
+        self.threshold = (
+            float(threshold)
+            if threshold is not None
+            else float(settings.recognition_threshold)
+        )
+        self.margin = (
+            float(margin)
+            if margin is not None
+            else float(settings.recognition_margin)
+        )
+        self.top_k = max(
+            1,
+            int(top_k if top_k is not None else settings.top_k),
+        )
+        self.db_session_factory = db_session_factory or SessionLocal
+        self.registry = registry
+
+    @staticmethod
+    def _unknown(similarity: float = 0.0) -> Dict[str, Any]:
+        return {
+            "kind": "UNKNOWN",
+            "person_id": None,
+            "person_name": "Unknown Person",
+            "similarity": round(max(0.0, float(similarity)), 3),
+            "is_suspicious": True,
+        }
+
+    def identify(self, frame: np.ndarray, detected_face=None) -> Dict[str, Any]:
+        """Identify a detected face using ArcFace embeddings and pgvector."""
+        if detected_face is None or frame is None or getattr(frame, "size", 0) == 0:
+            return self._unknown()
+
+        embedding_result = embed_face(
+            frame,
+            detected_face,
+            registry=self.registry,
+        )
+        if embedding_result is None:
+            return self._unknown()
+
+        try:
+            from backend.app.db.repositories.face_repo import nearest
+
+            with self.db_session_factory() as db:
+                raw_candidates = nearest(db, embedding_result.vector, k=self.top_k)
+                candidates = aggregate_candidates(raw_candidates)
+                accepted, kind, best = decide(
+                    candidates,
+                    threshold=self.threshold,
+                    margin=self.margin,
+                )
+
+                if not accepted or best is None:
+                    score = candidates[0].similarity if candidates else 0.0
+                    return self._unknown(score)
+
+                if kind == "BLACKLISTED":
+                    row = db.execute(
+                        text(
+                            """
+                            SELECT full_name
+                            FROM blacklist_entries
+                            WHERE id = :identity_id
+                              AND status = 'ACTIVE'
+                            """
+                        ),
+                        {"identity_id": best.blacklist_entry_id},
+                    ).first()
+                    if row is None:
+                        return self._unknown(best.similarity)
+                    return {
+                        "kind": "BLACKLISTED",
+                        "person_id": str(best.blacklist_entry_id),
+                        "person_name": row.full_name,
+                        "similarity": round(float(best.similarity), 3),
+                        "is_suspicious": True,
+                    }
+
+                row = db.execute(
+                    text(
+                        """
+                        SELECT id, student_id, name
+                        FROM students
+                        WHERE id = :identity_id
+                          AND status = 'ACTIVE'
+                        """
+                    ),
+                    {"identity_id": best.student_id},
+                ).first()
+                if row is None:
+                    return self._unknown(best.similarity)
+
+                return {
+                    "kind": "STUDENT",
+                    "person_id": row.student_id,
+                    "student_id": row.student_id,
+                    "person_name": row.name,
+                    "similarity": round(float(best.similarity), 3),
+                    "is_suspicious": False,
+                }
+
+        except Exception:
+            logger.exception("ArcFace security recognition failed")
+            return self._unknown()

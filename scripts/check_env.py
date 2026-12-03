@@ -170,7 +170,6 @@ def main() -> int:
         ("sqlalchemy",   "sqlalchemy"),
         ("psycopg",      "psycopg[binary]"),
         ("pgvector",     "pgvector"),
-        ("streamlit",    "streamlit"),
         ("pydantic",     "pydantic"),
         ("alembic",      "alembic"),
         ("redis",        "redis"),
