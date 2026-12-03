@@ -14,6 +14,15 @@ from backend.app.models.security_alert import SecurityAlert
 from backend.app.models.audit_log import AuditLog
 from backend.app.models.system_setting import SystemSetting
 from backend.app.models.password_reset_otp import PasswordResetOTP
+from backend.app.models.timetable import (
+    Faculty,
+    LectureSession,
+    ScheduleChangeRequest,
+    ScheduleNotification,
+    StudentSubjectEnrollment,
+    Subject,
+    TimetableEntry,
+)
 
 __all__ = [
     "User",
@@ -28,4 +37,11 @@ __all__ = [
     "AuditLog",
     "SystemSetting",
     "PasswordResetOTP",
+    "Faculty",
+    "Subject",
+    "StudentSubjectEnrollment",
+    "TimetableEntry",
+    "LectureSession",
+    "ScheduleChangeRequest",
+    "ScheduleNotification",
 ]

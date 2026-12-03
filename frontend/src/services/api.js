@@ -107,6 +107,10 @@ export const api = {
     setStoredUser(me)
     return me
   },
+  registerOnly: async (payload) => {
+    const { data } = await http.post('/auth/signup', payload)
+    return data
+  },
   logout: async () => {
     try {
       await http.post('/auth/logout')
@@ -118,6 +122,8 @@ export const api = {
     }
   },
   getMe: () => http.get('/auth/me').then((r) => r.data),
+  changePassword: (current_password, new_password) =>
+    http.post('/auth/change-password', { current_password, new_password }).then((r) => r.data),
   forgotPassword: (email) => http.post('/auth/forgot-password', { email }).then((r) => r.data),
   verifyResetOtp: (email, otp) => http.post('/auth/verify-reset-otp', { email, otp }).then((r) => r.data),
   resetPassword: (email, reset_token, new_password) =>
@@ -155,10 +161,11 @@ export const api = {
   listCameras: () => http.get('/cameras').then((r) => r.data),
   getStreamTicket: (cameraId = '0') => http.post('/stream/ticket', { camera_id: String(cameraId) }).then((r) => r.data.ticket),
   listWorkers: () => http.get('/recognition/workers').then((r) => r.data),
-  startWorker: (cameraId, { sessionLabel, mode = 'attendance' } = {}) => {
+  startWorker: (cameraId, { sessionLabel, mode = 'attendance', requireTimetable = false } = {}) => {
     const params = {}
     if (sessionLabel) params.session_label = sessionLabel
     if (mode && mode !== 'attendance') params.mode = mode
+    if (requireTimetable) params.require_timetable = true
     return http.post(`/recognition/workers/${cameraId}/start`, null, { params, timeout: 30000 }).then((r) => r.data)
   },
   stopWorker: (cameraId) => http.post(`/recognition/workers/${cameraId}/stop`).then((r) => r.data),
@@ -167,6 +174,30 @@ export const api = {
     form.append('file', file)
     return http.post('/recognition/identify', form, { timeout: 45000 }).then((r) => r.data)
   },
+
+  // Timetable, Faculty, Subjects & Schedule Changes
+  getActiveLecture: (cameraId) =>
+    http.get('/timetable/active-lecture', { params: cameraId ? { camera_id: cameraId } : {} }).then((r) => r.data),
+  listFaculty: () => http.get('/timetable/faculty').then((r) => r.data),
+  createFaculty: (payload) => http.post('/timetable/faculty', payload).then((r) => r.data),
+  listSubjects: (params = {}) => http.get('/timetable/subjects', { params }).then((r) => r.data),
+  createSubject: (payload) => http.post('/timetable/subjects', payload).then((r) => r.data),
+  enrollCohort: (payload) => http.post('/timetable/enrollments/cohort', payload).then((r) => r.data),
+  listTimetable: (params = {}) => http.get('/timetable/entries', { params }).then((r) => r.data),
+  createTimetableEntry: (payload) => http.post('/timetable/entries', payload).then((r) => r.data),
+  requestSwap: (payload) => http.post('/timetable/changes/swap', payload).then((r) => r.data),
+  requestSubstitution: (payload) => http.post('/timetable/changes/substitution', payload).then((r) => r.data),
+  requestCancellation: (payload) => http.post('/timetable/changes/cancel', payload).then((r) => r.data),
+  requestReschedule: (payload) => http.post('/timetable/changes/reschedule', payload).then((r) => r.data),
+  peerRespondChange: (id, payload) => http.post(`/timetable/changes/${id}/peer-respond`, payload).then((r) => r.data),
+  adminDecideChange: (id, payload) => http.post(`/timetable/changes/${id}/admin-decide`, payload).then((r) => r.data),
+  listScheduleChanges: () => http.get('/timetable/changes').then((r) => r.data),
+  listScheduleNotifications: () => http.get('/timetable/notifications').then((r) => r.data),
+  markNotificationRead: (id) => http.post(`/timetable/notifications/${id}/read`).then((r) => r.data),
+  getAttendanceThreshold: () => http.get('/timetable/settings/threshold').then((r) => r.data),
+  updateAttendanceThreshold: (payload) => http.put('/timetable/settings/threshold', payload).then((r) => r.data),
+  getMyAttendanceSummary: () => http.get('/attendance/me/summary').then((r) => r.data),
+  getMySubjectHistory: (params = {}) => http.get('/attendance/me/history', { params }).then((r) => r.data),
 
   // Attendance
   listAttendance: (params = {}) => http.get('/attendance', { params }).then((r) => r.data),

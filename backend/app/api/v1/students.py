@@ -10,6 +10,7 @@ from backend.app.core.deps import get_db, require_role
 from backend.app.models.user import User
 from backend.app.schemas.student import (
     StudentCreate,
+    StudentCreateResponse,
     StudentListResponse,
     StudentResponse,
     StudentUpdate,
@@ -19,13 +20,13 @@ from backend.app.services.student_service import StudentService
 router = APIRouter(prefix="/students", tags=["students"])
 
 
-@router.post("", response_model=StudentResponse, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=StudentCreateResponse, status_code=status.HTTP_201_CREATED)
 async def create_student(
     request: Request,
     payload: StudentCreate,
     current_user: User = Depends(require_role("ADMIN")),
     db: Session = Depends(get_db),
-) -> StudentResponse:
+) -> StudentCreateResponse:
     """Create a new student (ADMIN only)."""
     client_ip = request.client.host if request.client else "unknown"
     service = StudentService(db)

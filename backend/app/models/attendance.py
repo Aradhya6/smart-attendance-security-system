@@ -24,6 +24,7 @@ class AttendanceRecord(Base):
         Index("idx_attendance_date", "attendance_date"),
         Index("idx_attendance_student_date", "student_id", text("attendance_date DESC")),
         Index("idx_attendance_camera", "camera_id"),
+        Index("idx_attendance_lecture", "lecture_session_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -40,7 +41,19 @@ class AttendanceRecord(Base):
     )
     attendance_date: Mapped[date] = mapped_column(Date, nullable=False)
     session_label: Mapped[str] = mapped_column(
-        String(32), nullable=False, default="DEFAULT", server_default=text("'DEFAULT'")
+        String(128), nullable=False, default="DEFAULT", server_default=text("'DEFAULT'")
+    )
+    timetable_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("timetable_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    lecture_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("lecture_sessions.id", ondelete="SET NULL"), nullable=True
+    )
+    subject_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True
+    )
+    conducted_by_faculty_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("faculty.id", ondelete="SET NULL"), nullable=True
     )
     marked_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

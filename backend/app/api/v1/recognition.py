@@ -63,8 +63,9 @@ def identify_image(
 @router.post("/workers/{camera_id}/start", status_code=200)
 def start_worker(
     camera_id: uuid.UUID,
-    session_label: Optional[str] = Query(None, description="Active attendance session label"),
+    session_label: Optional[str] = Query(None, description="Optional manual fallback session label"),
     mode: str = Query("attendance", pattern="^(attendance|security)$", description="Worker mode: attendance or security"),
+    require_timetable: bool = Query(False, description="Require an active timetable lecture to start attendance"),
     current_user: User = Depends(require_role("ADMIN", "SECURITY")),
     db: Session = Depends(get_db),
 ):
@@ -75,7 +76,9 @@ def start_worker(
         )
     from backend.app.cameras.manager import camera_manager
     try:
-        state = camera_manager.start_worker(camera_id, db, session_label=session_label, mode=mode)
+        state = camera_manager.start_worker(
+            camera_id, db, session_label=session_label, mode=mode, require_timetable=require_timetable
+        )
         return {"camera_id": str(camera_id), "status": state, "mode": mode}
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

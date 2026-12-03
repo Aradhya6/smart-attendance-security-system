@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
-import { GraduationCap, Mail, Shield, ShieldCheck, User, UserCog } from 'lucide-react'
-import { getHomePathForRole, useAuth } from '../context/AuthContext'
+import { GraduationCap, KeyRound, Mail, Shield, ShieldCheck, User, UserCog } from 'lucide-react'
+import { useAuth } from '../context/AuthContext'
 import { api } from '../services/api'
 import PasswordInput from '../components/PasswordInput'
 import { Badge, Banner } from '../components/UI'
@@ -9,23 +9,23 @@ import { Badge, Banner } from '../components/UI'
 const ROLE_OPTIONS = [
   { value: 'ADMIN', label: 'Admin', icon: UserCog },
   { value: 'SECURITY', label: 'Security', icon: Shield },
-  { value: 'STUDENT', label: 'Student', icon: GraduationCap },
 ]
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export default function SignupPage() {
-  const { isAuthenticated, homePath, signup } = useAuth()
+  const { isAuthenticated, homePath } = useAuth()
   const navigate = useNavigate()
 
-  const [role, setRole] = useState('STUDENT')
+  const [role, setRole] = useState('SECURITY')
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
-  const [studentId, setStudentId] = useState('')
+  const [adminInviteCode, setAdminInviteCode] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
   const [apiStatus, setApiStatus] = useState('checking')
 
   useEffect(() => {
@@ -53,10 +53,6 @@ export default function SignupPage() {
       setError('Please enter a valid institutional or personal email address.')
       return
     }
-    if (role === 'STUDENT' && !studentId.trim()) {
-      setError('Student ID is required for Student registration.')
-      return
-    }
     if (password.length < 8) {
       setError('Password must be at least 8 characters.')
       return
@@ -67,15 +63,20 @@ export default function SignupPage() {
     }
 
     setSubmitting(true)
+    setSuccess('')
     try {
-      const me = await signup({
+      await api.registerOnly({
         username: cleanUser,
         password,
         email: cleanEmail,
         role,
-        student_id: role === 'STUDENT' ? studentId.trim() : null,
+        admin_invite_code: role === 'ADMIN' && adminInviteCode.trim() ? adminInviteCode.trim() : null,
       })
-      navigate(getHomePathForRole(me.role), { replace: true })
+      const successMsg = `${role.charAt(0) + role.slice(1).toLowerCase()} account created successfully. Please sign in.`
+      setSuccess(`${successMsg} Redirecting...`)
+      setTimeout(() => {
+        navigate('/login', { replace: true, state: { signupSuccess: successMsg } })
+      }, 1200)
     } catch (err) {
       setError(err.message || 'Registration failed.')
     } finally {
@@ -114,6 +115,7 @@ export default function SignupPage() {
           </div>
 
           <Banner type="error" message={error} onClose={() => setError('')} />
+          <Banner type="success" message={success} />
 
           <div className="portal-role-grid">
             {ROLE_OPTIONS.map((opt) => {
@@ -172,20 +174,19 @@ export default function SignupPage() {
               </div>
             </div>
 
-            {role === 'STUDENT' && (
+            {role === 'ADMIN' && (
               <div className="field">
-                <label className="field-label" htmlFor="signup-student-id">Registered Student ID *</label>
+                <label className="field-label" htmlFor="signup-admin-code">Admin Invite Code</label>
                 <div style={{ position: 'relative' }}>
-                  <GraduationCap size={15} style={{ position: 'absolute', left: 11, top: 10, color: 'var(--text-muted)' }} />
+                  <KeyRound size={15} style={{ position: 'absolute', left: 11, top: 10, color: 'var(--text-muted)' }} />
                   <input
-                    id="signup-student-id"
+                    id="signup-admin-code"
                     className="input"
                     style={{ paddingLeft: 34 }}
-                    type="text"
-                    value={studentId}
-                    onChange={(e) => setStudentId(e.target.value)}
-                    placeholder="Existing Student ID (e.g. 001)"
-                    required
+                    type="password"
+                    value={adminInviteCode}
+                    onChange={(e) => setAdminInviteCode(e.target.value)}
+                    placeholder="Provisioning code (required if configured)"
                   />
                 </div>
               </div>

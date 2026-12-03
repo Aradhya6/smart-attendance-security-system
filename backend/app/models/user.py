@@ -14,7 +14,7 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         CheckConstraint(
-            "role IN ('ADMIN', 'OPERATOR', 'SECURITY', 'STUDENT')",
+            "role IN ('ADMIN', 'OPERATOR', 'SECURITY', 'STUDENT', 'FACULTY')",
             name="chk_users_role",
         ),
     )
@@ -36,6 +36,7 @@ class User(Base):
         unique=True,
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

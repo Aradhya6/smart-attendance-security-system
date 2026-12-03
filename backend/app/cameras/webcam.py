@@ -18,8 +18,8 @@ class WebcamSource(CameraSource):
     def __init__(
         self,
         camera_index: int = 0,
-        width: int = 640,
-        height: int = 480,
+        width: int = 1280,
+        height: int = 720,
         fps: int = 30,
     ):
         self.camera_index = camera_index
@@ -34,7 +34,7 @@ class WebcamSource(CameraSource):
             if self._cap is not None and self._cap.isOpened():
                 return True
 
-            logger.info("Opening webcam at index %s", self.camera_index)
+            logger.info("Opening webcam at index %s (requested=%dx%d)", self.camera_index, self.width, self.height)
             # Use CAP_DSHOW on Windows for fast opening
             if sys.platform.startswith("win"):
                 cap = cv2.VideoCapture(self.camera_index, cv2.CAP_DSHOW)
@@ -50,9 +50,35 @@ class WebcamSource(CameraSource):
                 self._cap = None
                 return False
 
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            cap.set(cv2.CAP_PROP_FPS, self.fps)
+            # Prefer MJPG for crisp HD capture and minimal buffering
+            try:
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            except Exception:
+                pass
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
+
+            candidates = [(self.width, self.height)]
+            if (self.width, self.height) != (640, 480):
+                candidates.append((640, 480))
+
+            for req_w, req_h in candidates:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, req_w)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, req_h)
+                cap.set(cv2.CAP_PROP_FPS, self.fps)
+                # Warm up a few frames and verify the stream produces a non-blank image
+                ok_probe = False
+                for _ in range(4):
+                    ret, probe = cap.read()
+                    if ret and probe is not None and probe.size > 0 and float(np.mean(probe)) > 2.0:
+                        ok_probe = True
+                if ok_probe:
+                    actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                    actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                    logger.info("Webcam %s opened at %dx%d", self.camera_index, actual_w, actual_h)
+                    break
 
             self._cap = cap
             return True

@@ -55,6 +55,7 @@ def _create_student_via_api(client, admin_token, student_id: str, consent: bool 
         "/api/v1/students",
         json={
             "student_id": student_id,
+            "email": f"{student_id.lower()}@campus.edu",
             "name": f"Student {student_id}",
             "department": "Computer Science",
             "year": 2,

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { GraduationCap, Shield, ShieldCheck, User, UserCog, UserPlus } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { api } from '../services/api'
@@ -7,8 +7,10 @@ import PasswordInput from '../components/PasswordInput'
 import { Badge, Banner } from '../components/UI'
 
 export default function LoginPage() {
-  const { isAuthenticated, homePath, login, sessionNotice, clearSessionNotice } = useAuth()
+  const { isAuthenticated, homePath, mustChangePassword, login, sessionNotice, clearSessionNotice } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
+  const [signupSuccess, setSignupSuccess] = useState(() => location.state?.signupSuccess || '')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -22,7 +24,7 @@ export default function LoginPage() {
   }, [])
 
   if (isAuthenticated) {
-    return <Navigate to={homePath} replace />
+    return <Navigate to={mustChangePassword ? '/change-password' : homePath} replace />
   }
 
   const handleSubmit = async (e) => {
@@ -35,7 +37,18 @@ export default function LoginPage() {
     setError('')
     try {
       const me = await login(username.trim(), password)
-      const dest = me.role === 'SECURITY' ? '/security' : me.role === 'STUDENT' ? '/student' : '/'
+      if (me.must_change_password) {
+        navigate('/change-password', { replace: true })
+        return
+      }
+      const dest =
+        me.role === 'SECURITY'
+          ? '/security'
+          : me.role === 'STUDENT'
+            ? '/student'
+            : me.role === 'FACULTY'
+              ? '/timetable'
+              : '/'
       navigate(dest, { replace: true })
     } catch (err) {
       setError(err.message || 'Sign-in failed.')
@@ -74,12 +87,13 @@ export default function LoginPage() {
             </Badge>
           </div>
 
+          <Banner type="success" message={signupSuccess} onClose={() => setSignupSuccess('')} />
           <Banner type="warning" message={sessionNotice} onClose={clearSessionNotice} />
           <Banner type="error" message={error} onClose={() => setError('')} />
 
           <form onSubmit={handleSubmit}>
             <div className="field">
-              <label className="field-label" htmlFor="login-username">Username</label>
+              <label className="field-label" htmlFor="login-username">Username or Student ID</label>
               <div style={{ position: 'relative' }}>
                 <User
                   size={16}
@@ -93,7 +107,7 @@ export default function LoginPage() {
                   autoComplete="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="Enter username"
+                  placeholder="Enter username or Student ID (e.g. UUID26001)"
                 />
               </div>
             </div>

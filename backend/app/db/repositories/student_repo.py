@@ -4,11 +4,12 @@ Student repository for data access.
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from backend.app.models.face_embedding import FaceEmbedding
 from backend.app.models.student import Student
+from backend.app.models.user import User
 
 
 class StudentRepository:
@@ -21,6 +22,32 @@ class StudentRepository:
     def get_by_student_id(self, student_id: str) -> Optional[Student]:
         stmt = select(Student).where(Student.student_id == student_id)
         return self.db.execute(stmt).scalar_one_or_none()
+
+    def get_linked_email(self, student_uuid: uuid.UUID) -> Optional[str]:
+        stmt = select(User.email).where(User.student_id == student_uuid)
+        return self.db.execute(stmt).scalar_one_or_none()
+
+    def get_linked_emails_map(self, student_uuids: List[uuid.UUID]) -> dict[uuid.UUID, Optional[str]]:
+        if not student_uuids:
+            return {}
+        rows = self.db.execute(
+            select(User.student_id, User.email).where(User.student_id.in_(student_uuids))
+        ).all()
+        return {sid: email for sid, email in rows if sid is not None}
+
+    def generate_next_uvu_id(self) -> str:
+        """Generate a concurrency-safe UUID<YY><NNN> login ID via PostgreSQL sequence."""
+        self.db.execute(text("CREATE SEQUENCE IF NOT EXISTS uvu_student_id_seq START WITH 1 INCREMENT BY 1"))
+        year_2d = datetime.now(timezone.utc).strftime("%y")
+        while True:
+            seq_val = int(self.db.execute(text("SELECT nextval('uvu_student_id_seq')")).scalar_one())
+            candidate = f"UUID{year_2d}{seq_val:03d}"
+            existing_student = self.get_by_student_id(candidate)
+            existing_user = self.db.execute(
+                select(User.id).where(User.username == candidate)
+            ).scalar_one_or_none()
+            if existing_student is None and existing_user is None:
+                return candidate
 
     def get_face_stats(self, student_uuid: uuid.UUID) -> Tuple[bool, int]:
         stmt = select(func.count(FaceEmbedding.id)).where(
@@ -80,6 +107,7 @@ class StudentRepository:
         consent: bool,
         consent_version: Optional[str],
         created_by: Optional[uuid.UUID],
+        commit: bool = True,
     ) -> Student:
         consent_time = datetime.now(timezone.utc) if consent else None
         student = Student(
@@ -93,8 +121,11 @@ class StudentRepository:
             created_by=created_by,
         )
         self.db.add(student)
-        self.db.commit()
-        self.db.refresh(student)
+        if commit:
+            self.db.commit()
+            self.db.refresh(student)
+        else:
+            self.db.flush()
         return student
 
     def update(

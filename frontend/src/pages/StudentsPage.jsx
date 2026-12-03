@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Camera,
+  Check,
+  Copy,
   Edit3,
   ImagePlus,
   Plus,
@@ -37,14 +39,16 @@ export default function StudentsPage() {
   // Register Student Modal
   const [createOpen, setCreateOpen] = useState(false)
   const [newStu, setNewStu] = useState({
-    student_id: '',
     name: '',
+    email: '',
     department: '',
     year: 1,
     consent: true,
     consent_version: 'v1.0',
   })
   const [creating, setCreating] = useState(false)
+  const [createdCredentials, setCreatedCredentials] = useState(null)
+  const [copiedField, setCopiedField] = useState('')
 
   // Detail / Edit Modal
   const [selected, setSelected] = useState(null)
@@ -64,6 +68,8 @@ export default function StudentsPage() {
   const [targetSamples, setTargetSamples] = useState(10)
   const [faceSession, setFaceSession] = useState(null)
   const [webcamBusy, setWebcamBusy] = useState(false)
+  const captureInFlightRef = useRef(false)
+  const activeSessionIdRef = useRef(null)
 
   const loadStudents = useCallback(async () => {
     setLoading(true)
@@ -118,12 +124,18 @@ export default function StudentsPage() {
     setNotice('')
     try {
       const created = await api.createStudent({
-        ...newStu,
+        name: newStu.name,
+        email: newStu.email,
+        department: newStu.department,
         year: Number(newStu.year),
+        consent: newStu.consent,
+        consent_version: newStu.consent_version,
       })
       setNotice(`Registered student ${created.name} (${created.student_id}).`)
       setCreateOpen(false)
-      setNewStu({ student_id: '', name: '', department: '', year: 1, consent: true, consent_version: 'v1.0' })
+      setCreatedCredentials(created)
+      setCopiedField('')
+      setNewStu({ name: '', email: '', department: '', year: 1, consent: true, consent_version: 'v1.0' })
       await loadStudents()
     } catch (err) {
       setError(err.message)
@@ -217,6 +229,8 @@ export default function StudentsPage() {
   }
 
   const openWebcamModal = (stu) => {
+    captureInFlightRef.current = false
+    activeSessionIdRef.current = null
     setWebcamStudent(stu)
     setFaceSession(null)
     setTargetSamples(10)
@@ -224,11 +238,15 @@ export default function StudentsPage() {
 
   const startWebcamSession = async () => {
     if (!webcamStudent) return
+    const clampedTarget = Math.min(50, Math.max(5, Number(targetSamples) || 10))
+    setTargetSamples(clampedTarget)
     setWebcamBusy(true)
     setError('')
     try {
-      const sess = await api.createFaceSession(webcamStudent.id, targetSamples, '0')
+      const sess = await api.createFaceSession(webcamStudent.id, clampedTarget, '0')
       const ticket = await api.getStreamTicket('0')
+      captureInFlightRef.current = false
+      activeSessionIdRef.current = sess.session_id
       setFaceSession({
         sessionId: sess.session_id,
         targetSamples: sess.target_samples,
@@ -245,21 +263,40 @@ export default function StudentsPage() {
 
   const captureSample = async () => {
     if (!webcamStudent || !faceSession) return
+    if (captureInFlightRef.current) return
+    if (faceSession.currentSamples >= faceSession.targetSamples) return
+
+    const sessionId = faceSession.sessionId
+    captureInFlightRef.current = true
     setWebcamBusy(true)
     setError('')
     try {
-      const res = await api.captureFaceSample(webcamStudent.id, faceSession.sessionId)
-      setFaceSession((prev) => ({
-        ...prev,
-        currentSamples: res.current_samples,
-        prompt: res.pose_prompt,
-      }))
-      if (!res.accepted && res.reason) {
-        setError(`Sample rejected: ${res.reason}`)
+      const res = await api.captureFaceSample(webcamStudent.id, sessionId)
+      if (activeSessionIdRef.current !== sessionId) return
+      setFaceSession((prev) => {
+        if (!prev || prev.sessionId !== sessionId) return prev
+        const nextCount = Math.min(res.current_samples, prev.targetSamples)
+        return {
+          ...prev,
+          currentSamples: nextCount,
+          prompt: res.pose_prompt,
+          lastEvalImage: res.evaluated_image_b64 || prev.lastEvalImage,
+          lastQuality: res.quality_score,
+          lastFrameDims: res.frame_dimensions,
+          lastCropDims: res.crop_dimensions,
+        }
+      })
+      if (!res.accepted && res.reason && res.reason !== 'TARGET_SAMPLES_REACHED') {
+        setError(
+          `Sample rejected: ${res.reason}${res.quality_score != null ? ` (Laplacian: ${res.quality_score})` : ''}`,
+        )
       }
     } catch (err) {
-      setError(err.message)
+      if (activeSessionIdRef.current === sessionId) {
+        setError(err.message)
+      }
     } finally {
+      captureInFlightRef.current = false
       setWebcamBusy(false)
     }
   }
@@ -270,6 +307,8 @@ export default function StudentsPage() {
     setError('')
     try {
       const res = await api.commitFaceSession(webcamStudent.id, faceSession.sessionId)
+      activeSessionIdRef.current = null
+      captureInFlightRef.current = false
       setNotice(
         `Saved ${res.stored_count} embeddings for ${webcamStudent.name} (${res.rejected_count} rejected).`,
       )
@@ -284,6 +323,8 @@ export default function StudentsPage() {
   }
 
   const cancelSession = async () => {
+    activeSessionIdRef.current = null
+    captureInFlightRef.current = false
     if (webcamStudent && faceSession) {
       try {
         await api.cancelFaceSession(webcamStudent.id, faceSession.sessionId)
@@ -467,23 +508,29 @@ export default function StudentsPage() {
       {/* Register Student Modal */}
       <Modal open={createOpen} title="Register New Student" onClose={() => setCreateOpen(false)}>
         <form onSubmit={handleCreateStudent}>
+          <Banner
+            type="info"
+            message="A unique Student Login ID (e.g., UUID26001) and temporary password will be generated automatically."
+          />
           <div className="form-grid">
-            <div className="field">
-              <label className="field-label">Student ID *</label>
-              <input
-                className="input"
-                value={newStu.student_id}
-                onChange={(e) => setNewStu({ ...newStu, student_id: e.target.value })}
-                placeholder="e.g. 001 or CSE-2024-01"
-                required
-              />
-            </div>
             <div className="field">
               <label className="field-label">Full Name *</label>
               <input
                 className="input"
                 value={newStu.name}
                 onChange={(e) => setNewStu({ ...newStu, name: e.target.value })}
+                placeholder="Student full name"
+                required
+              />
+            </div>
+            <div className="field">
+              <label className="field-label">Student Email *</label>
+              <input
+                type="email"
+                className="input"
+                value={newStu.email}
+                onChange={(e) => setNewStu({ ...newStu, email: e.target.value })}
+                placeholder="student@campus.edu"
                 required
               />
             </div>
@@ -536,6 +583,71 @@ export default function StudentsPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* One-Time Student Credentials Modal */}
+      <Modal
+        open={Boolean(createdCredentials)}
+        title="Student Account Provisioned"
+        onClose={() => setCreatedCredentials(null)}
+      >
+        {createdCredentials && (
+          <div>
+            <Banner
+              type="warning"
+              message="Save or share these credentials now. The temporary password is shown only once and cannot be viewed again. The student will be required to change it on first login."
+            />
+            <div style={{ display: 'grid', gap: 12, marginBottom: 18 }}>
+              <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>Student Name &amp; Email</div>
+                <div style={{ fontWeight: 600 }}>{createdCredentials.name}</div>
+                <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{createdCredentials.email}</div>
+              </div>
+
+              <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 2 }}>Student Login ID</div>
+                  <div style={{ fontSize: 18, fontWeight: 700, fontFamily: 'monospace' }}>{createdCredentials.student_id}</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(createdCredentials.student_id)
+                    setCopiedField('id')
+                  }}
+                >
+                  {copiedField === 'id' ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedField === 'id' ? 'Copied' : 'Copy ID'}
+                </button>
+              </div>
+
+              <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 2 }}>Initial Temporary Password</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, fontFamily: 'monospace' }}>{createdCredentials.temporary_password}</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(createdCredentials.temporary_password)
+                    setCopiedField('pw')
+                  }}
+                >
+                  {copiedField === 'pw' ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedField === 'pw' ? 'Copied' : 'Copy Password'}
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-primary" onClick={() => setCreatedCredentials(null)}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Detail / Edit Modal */}
@@ -738,12 +850,38 @@ export default function StudentsPage() {
                     Prompt: {faceSession.prompt}
                   </div>
                   <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                    Captured {faceSession.currentSamples} / {faceSession.targetSamples} samples
+                    Captured {Math.min(faceSession.currentSamples, faceSession.targetSamples)} / {faceSession.targetSamples} samples
+                    {faceSession.lastFrameDims && ` · Frame: ${faceSession.lastFrameDims}`}
+                    {faceSession.lastCropDims && ` · Face Crop: ${faceSession.lastCropDims}`}
+                    {faceSession.lastQuality != null && ` · Sharpness: ${faceSession.lastQuality}`}
                   </div>
                 </div>
+                {faceSession.currentSamples >= faceSession.targetSamples && (
+                  <Banner
+                    type="success"
+                    message={`Target sample count reached (${faceSession.targetSamples} / ${faceSession.targetSamples}). Click Commit & Save Embeddings to finish.`}
+                  />
+                )}
+                {faceSession.lastEvalImage && (
+                  <div style={{ marginBottom: 12 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 4 }}>
+                      Last Evaluated Face Crop (Blur Check)
+                    </div>
+                    <img
+                      src={`data:image/jpeg;base64,${faceSession.lastEvalImage}`}
+                      alt="Evaluated face crop"
+                      style={{ width: 150, borderRadius: 8, border: '1px solid var(--border-color)' }}
+                    />
+                  </div>
+                )}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  <button type="button" className="btn btn-secondary" disabled={webcamBusy} onClick={captureSample}>
-                    Capture Sample
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={webcamBusy || faceSession.currentSamples >= faceSession.targetSamples}
+                    onClick={captureSample}
+                  >
+                    {faceSession.currentSamples >= faceSession.targetSamples ? 'Target Reached' : 'Capture Sample'}
                   </button>
                   {faceSession.currentSamples >= faceSession.targetSamples && (
                     <button type="button" className="btn btn-primary" disabled={webcamBusy} onClick={commitSession}>

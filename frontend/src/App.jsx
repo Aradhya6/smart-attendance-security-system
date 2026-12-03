@@ -6,6 +6,7 @@ import { useAuth } from './context/AuthContext'
 import LoginPage from './pages/LoginPage'
 import SignupPage from './pages/SignupPage'
 import ForgotPasswordPage from './pages/ForgotPasswordPage'
+import ChangePasswordPage from './pages/ChangePasswordPage'
 import DashboardPage from './pages/DashboardPage'
 import SecurityDashboardPage from './pages/SecurityDashboardPage'
 import StudentDashboardPage from './pages/StudentDashboardPage'
@@ -20,11 +21,13 @@ import MovementTrackingPage from './pages/MovementTrackingPage'
 import CamerasPage from './pages/CamerasPage'
 import UsersPage from './pages/UsersPage'
 import SettingsPage from './pages/SettingsPage'
+import TimetablePage from './pages/TimetablePage'
 
 function RoleHome() {
   const { role } = useAuth()
   if (role === 'SECURITY') return <Navigate to="/security" replace />
   if (role === 'STUDENT') return <Navigate to="/student" replace />
+  if (role === 'FACULTY') return <Navigate to="/timetable" replace />
   return <DashboardPage />
 }
 
@@ -34,6 +37,14 @@ export default function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/signup" element={<SignupPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route
+        path="/change-password"
+        element={
+          <ProtectedRoute allowMustChange>
+            <ChangePasswordPage />
+          </ProtectedRoute>
+        }
+      />
       <Route
         path="/"
         element={
@@ -56,6 +67,14 @@ export default function App() {
           element={
             <ProtectedRoute roles={['STUDENT']}>
               <StudentDashboardPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="timetable"
+          element={
+            <ProtectedRoute roles={['ADMIN', 'OPERATOR', 'FACULTY', 'STUDENT']}>
+              <TimetablePage />
             </ProtectedRoute>
           }
         />

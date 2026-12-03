@@ -61,30 +61,18 @@ def test_signup_validation_errors(client):
     )
     assert res_pw.status_code == 400
 
-    # Student missing student_id
-    res_no_sid = client.post(
+    # Public student signup is disabled (403 Forbidden)
+    res_stu_forbidden = client.post(
         "/api/v1/auth/signup",
         json={
-            "username": "stu_missing_id",
-            "email": "missing_sid@campus.edu",
+            "username": "stu_public_blocked",
+            "email": "blocked_stu@campus.edu",
             "password": "Password123!",
             "role": "STUDENT",
+            "student_id": "UUID26001",
         },
     )
-    assert res_no_sid.status_code == 400
-
-    # Student with unknown student_id
-    res_unknown_sid = client.post(
-        "/api/v1/auth/signup",
-        json={
-            "username": "stu_unknown_id",
-            "email": "unknown_sid@campus.edu",
-            "password": "Password123!",
-            "role": "STUDENT",
-            "student_id": "NO-SUCH-STU-999",
-        },
-    )
-    assert res_unknown_sid.status_code == 404
+    assert res_stu_forbidden.status_code == 403
 
 
 def test_admin_signup_and_dashboard_access(client):
@@ -214,7 +202,7 @@ def test_security_signup_permissions_and_worker_mode_guard(client, db_session):
         assert stop_res.status_code == 200
 
 
-def test_student_signup_links_record_and_scopes_access(client, db_session):
+def test_admin_provisioned_student_login_and_first_login_password_change(client, admin_token, db_session):
     cam = Camera(
         id=uuid.uuid4(),
         name=f"HallCam-{uuid.uuid4().hex[:5]}",
@@ -223,15 +211,6 @@ def test_student_signup_links_record_and_scopes_access(client, db_session):
         source_url="0",
         enabled=True,
         status="ONLINE",
-    )
-    stu_me = Student(
-        id=uuid.uuid4(),
-        student_id=f"STU-ME-{uuid.uuid4().hex[:5]}",
-        name="Meera Patel",
-        department="CSE",
-        year=2,
-        status="ACTIVE",
-        consent_given_at=datetime.now(timezone.utc),
     )
     stu_other = Student(
         id=uuid.uuid4(),
@@ -242,12 +221,44 @@ def test_student_signup_links_record_and_scopes_access(client, db_session):
         status="ACTIVE",
         consent_given_at=datetime.now(timezone.utc),
     )
-    db_session.add_all([cam, stu_me, stu_other])
+    db_session.add_all([cam, stu_other])
     db_session.flush()
+
+    # Public STUDENT signup must fail with 403
+    blocked = client.post(
+        "/api/v1/auth/signup",
+        json={
+            "username": f"stu_{uuid.uuid4().hex[:6]}",
+            "email": f"stu_{uuid.uuid4().hex[:6]}@campus.edu",
+            "password": "StudentSignup123!",
+            "role": "STUDENT",
+        },
+    )
+    assert blocked.status_code == 403
+
+    # Admin provisions student -> auto-generated UUID<YY><NNN> ID + temporary password
+    stu_email = f"meera_{uuid.uuid4().hex[:6]}@campus.edu"
+    create_res = client.post(
+        "/api/v1/students",
+        json={
+            "name": "Meera Patel",
+            "email": stu_email,
+            "department": "CSE",
+            "year": 2,
+            "consent": True,
+        },
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert create_res.status_code == 201, create_res.text
+    created = create_res.json()
+    uvu_id = created["student_id"]
+    temp_pw = created["temporary_password"]
+    assert uvu_id.startswith("UUID")
+    assert temp_pw == uvu_id
 
     att_mine = AttendanceRecord(
         id=uuid.uuid4(),
-        student_id=stu_me.id,
+        student_id=uuid.UUID(created["id"]),
         camera_id=cam.id,
         attendance_date=date.today(),
         session_label="CS101",
@@ -270,44 +281,52 @@ def test_student_signup_links_record_and_scopes_access(client, db_session):
     db_session.add_all([att_mine, att_other])
     db_session.flush()
 
-    uname = f"stu_{uuid.uuid4().hex[:6]}"
-    res = client.post(
-        "/api/v1/auth/signup",
-        json={
-            "username": uname,
-            "email": f"{uname}@campus.edu",
-            "password": "StudentSignup123!",
-            "role": "STUDENT",
-            "student_id": stu_me.student_id,
-        },
+    # Student logs in with UVU ID and temporary password -> must_change_password=True
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"username": uvu_id, "password": temp_pw},
     )
-    assert res.status_code == 201, res.text
-    headers = {"Authorization": f"Bearer {res.json()['access_token']}"}
+    assert login_res.status_code == 200, login_res.text
+    assert login_res.json()["must_change_password"] is True
+    headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
 
-    # Duplicate student link -> 409
-    dup_link = client.post(
-        "/api/v1/auth/signup",
-        json={
-            "username": f"{uname}_2",
-            "email": f"{uname}_2@campus.edu",
-            "password": "StudentSignup123!",
-            "role": "STUDENT",
-            "student_id": stu_me.student_id,
-        },
+    # Student changes password on first login
+    new_pw = "MeeraNewPass123!"
+    cp_res = client.post(
+        "/api/v1/auth/change-password",
+        json={"current_password": temp_pw, "new_password": new_pw},
+        headers=headers,
     )
-    assert dup_link.status_code == 409
+    assert cp_res.status_code == 200, cp_res.text
+    assert cp_res.json()["must_change_password"] is False
+
+    # Subsequent login with new password has must_change_password=False
+    login2 = client.post(
+        "/api/v1/auth/login",
+        json={"username": uvu_id, "password": new_pw},
+    )
+    assert login2.status_code == 200, login2.text
+    assert login2.json()["must_change_password"] is False
+    headers = {"Authorization": f"Bearer {login2.json()['access_token']}"}
+
+    # Initial temporary password must no longer work after password change
+    old_pw_login = client.post(
+        "/api/v1/auth/login",
+        json={"username": uvu_id, "password": temp_pw},
+    )
+    assert old_pw_login.status_code == 401
 
     # Own profile & attendance
     prof = client.get("/api/v1/students/me", headers=headers)
     assert prof.status_code == 200
-    assert prof.json()["student_id"] == stu_me.student_id
+    assert prof.json()["student_id"] == uvu_id
     assert prof.json()["name"] == "Meera Patel"
 
     att_res = client.get("/api/v1/attendance/me", headers=headers)
     assert att_res.status_code == 200
     items = att_res.json()
     assert len(items) == 1
-    assert items[0]["student_id"] == stu_me.student_id
+    assert items[0]["student_id"] == uvu_id
     assert items[0]["session_label"] == "CS101"
 
     # Strictly forbidden from admin/security endpoints

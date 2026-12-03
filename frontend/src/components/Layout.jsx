@@ -3,6 +3,7 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import {
   Activity,
   AlertTriangle,
+  CalendarDays,
   Camera,
   ClipboardList,
   Eye,
@@ -36,6 +37,7 @@ const NAV_GROUPS = [
     label: 'Attendance',
     items: [
       { to: '/attendance/live', label: 'Live Attendance', icon: Video },
+      { to: '/timetable', label: 'Timetable & Schedules', icon: CalendarDays },
       { to: '/students', label: 'Students', icon: Users },
       { to: '/attendance/records', label: 'Attendance Records', icon: ClipboardList },
     ],
@@ -87,6 +89,7 @@ export default function Layout() {
           label: 'Student Portal',
           items: [
             { to: '/student', label: 'My Dashboard', icon: LayoutDashboard, end: true },
+            { to: '/timetable', label: 'My Timetable', icon: CalendarDays },
           ],
         },
         {
@@ -94,6 +97,23 @@ export default function Layout() {
           items: [
             { to: '/users', label: 'Profile & Roles', icon: UserCheck },
             { to: '/settings', label: 'System Status', icon: Settings },
+          ],
+        },
+      ]
+    }
+    if (role === 'FACULTY') {
+      return [
+        {
+          label: 'Faculty Portal',
+          items: [
+            { to: '/timetable', label: 'Timetable & Changes', icon: CalendarDays, end: true },
+          ],
+        },
+        {
+          label: 'Account',
+          items: [
+            { to: '/users', label: 'Profile & Roles', icon: UserCheck },
+            { to: '/settings', label: 'Settings', icon: Settings },
           ],
         },
       ]

@@ -14,6 +14,7 @@ from backend.app.api.v1.recognition import router as recognition_router
 from backend.app.api.v1.security import router as security_router
 from backend.app.api.v1.stream import router as stream_router
 from backend.app.api.v1.students import router as students_router
+from backend.app.api.v1.timetable import router as timetable_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
 
@@ -28,3 +29,4 @@ api_v1_router.include_router(dashboard_router)
 api_v1_router.include_router(cameras_router)
 api_v1_router.include_router(alerts_router)
 api_v1_router.include_router(security_router)
+api_v1_router.include_router(timetable_router)

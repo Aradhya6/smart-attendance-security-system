@@ -16,11 +16,17 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.core.deps import get_db, require_role
+from backend.app.models.student import Student
 from backend.app.models.user import User
 from backend.app.schemas.attendance import (
     AttendanceRecordSchema,
     ManualAttendanceRequest,
 )
+from backend.app.schemas.timetable import (
+    StudentAttendanceSummaryResponse,
+    SubjectAttendanceHistoryItem,
+)
+from backend.app.services.timetable_service import TimetableService
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
 
@@ -163,6 +169,45 @@ def my_attendance(
         )
         for r in rows
     ]
+
+
+@router.get("/me/summary", response_model=StudentAttendanceSummaryResponse)
+def my_subject_attendance_summary(
+    current_user: User = Depends(require_role("STUDENT")),
+    db: Session = Depends(get_db),
+) -> StudentAttendanceSummaryResponse:
+    """Subject-wise attendance cards, overall summary, and shortage analysis for authenticated STUDENT."""
+    if current_user.student_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No student record is linked to this account.",
+        )
+    student = db.get(Student, current_user.student_id)
+    if not student:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student record not found.")
+    return TimetableService(db).get_student_subject_summary(student)
+
+
+@router.get("/me/history", response_model=List[SubjectAttendanceHistoryItem])
+def my_subject_attendance_history(
+    subject_id: Optional[uuid.UUID] = Query(None),
+    from_date: Optional[date] = Query(None),
+    to_date: Optional[date] = Query(None),
+    current_user: User = Depends(require_role("STUDENT")),
+    db: Session = Depends(get_db),
+) -> List[SubjectAttendanceHistoryItem]:
+    """Detailed lecture-by-lecture attendance history (PRESENT, LATE, ABSENT) for authenticated STUDENT."""
+    if current_user.student_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No student record is linked to this account.",
+        )
+    student = db.get(Student, current_user.student_id)
+    if not student:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student record not found.")
+    return TimetableService(db).get_student_subject_history(
+        student, subject_id=subject_id, from_date=from_date, to_date=to_date
+    )
 
 
 @router.get("/recent", response_model=List[AttendanceRecordSchema])

@@ -34,6 +34,9 @@ class FaceCaptureResponse(BaseModel):
     reason: Optional[str] = None
     quality_score: Optional[float] = None
     pose_prompt: str
+    evaluated_image_b64: Optional[str] = None
+    frame_dimensions: Optional[str] = None
+    crop_dimensions: Optional[str] = None
 
 
 class FaceStatusResponse(BaseModel):

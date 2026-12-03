@@ -19,6 +19,7 @@ from backend.app.models.revoked_token import RevokedToken
 from backend.app.models.student import Student
 from backend.app.models.user import User
 from backend.app.schemas.auth import (
+    ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     LogoutResponse,
@@ -36,7 +37,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 USERNAME_REGEX = re.compile(r"^[A-Za-z0-9_.-]{3,64}$")
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 OTP_REGEX = re.compile(r"^\d{6}$")
-SIGNUP_ROLES = {"ADMIN", "SECURITY", "STUDENT"}
+SIGNUP_ROLES = {"ADMIN", "SECURITY"}
 
 
 def _hash_otp(otp: str, salt: str) -> str:
@@ -88,10 +89,16 @@ async def signup(
             detail="Password must be between 8 and 128 characters.",
         )
 
+    if role == "STUDENT":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Public student registration is disabled. Contact an administrator for your Student Login ID.",
+        )
+
     if role not in SIGNUP_ROLES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Role must be ADMIN, SECURITY, or STUDENT.",
+            detail="Role must be ADMIN or SECURITY.",
         )
 
     if role == "ADMIN" and settings.admin_signup_code:
@@ -183,6 +190,7 @@ async def signup(
         access_token=token,
         token_type="bearer",
         expires_in=expires_in_seconds,
+        must_change_password=bool(new_user.must_change_password),
     )
 
 
@@ -199,11 +207,18 @@ async def login(
     login rate-limiting, and security audit logging.
     """
     client_ip = request.client.host if request.client else "unknown"
+    identifier = (credentials.username or "").strip()
 
-    # Query user by username
+    # Query user by username first, then fall back to Student.student_id (e.g., UUID26001)
     user = db.execute(
-        select(User).where(User.username == credentials.username)
+        select(User).where(User.username == identifier)
     ).scalar_one_or_none()
+    if user is None and identifier:
+        user = db.execute(
+            select(User)
+            .join(Student, User.student_id == Student.id)
+            .where(func.upper(Student.student_id) == identifier.upper())
+        ).scalar_one_or_none()
 
     # Verify password (timing equalized via dummy hash if user is None)
     password_valid = verify_password(
@@ -269,6 +284,7 @@ async def login(
         access_token=token,
         token_type="bearer",
         expires_in=expires_in_seconds,
+        must_change_password=bool(user.must_change_password),
     )
 
 
@@ -312,6 +328,53 @@ async def get_me(
 ) -> UserResponse:
     """Return the profile of the currently authenticated user."""
     return UserResponse.model_validate(current_user)
+
+
+@router.post("/change-password")
+async def change_password(
+    request: Request,
+    payload: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Change the authenticated user's password and clear must_change_password."""
+    if not verify_password(payload.current_password or "", current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect.",
+        )
+
+    new_password = payload.new_password or ""
+    if len(new_password) < 8 or len(new_password) > 128:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be between 8 and 128 characters.",
+        )
+
+    if new_password == payload.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password.",
+        )
+
+    current_user.password_hash = hash_password(new_password)
+    current_user.must_change_password = False
+    db.commit()
+
+    client_ip = request.client.host if request.client else "unknown"
+    create_audit_log(
+        db=db,
+        action="PASSWORD_CHANGE",
+        entity_type="USER",
+        actor_user_id=current_user.id,
+        entity_id=str(current_user.id),
+        ip=client_ip,
+    )
+
+    return {
+        "message": "Password changed successfully.",
+        "must_change_password": False,
+    }
 
 
 @router.post("/forgot-password")
@@ -557,6 +620,7 @@ async def reset_password(
         )
 
     user.password_hash = hash_password(new_password)
+    user.must_change_password = False
     record.used_at = now
     db.commit()
 

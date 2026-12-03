@@ -4,8 +4,8 @@ import { ShieldAlert } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { EmptyState, LoadingBlock } from './UI'
 
-export default function ProtectedRoute({ children, roles }) {
-  const { isAuthenticated, loading, role } = useAuth()
+export default function ProtectedRoute({ children, roles, allowMustChange = false }) {
+  const { isAuthenticated, loading, role, mustChangePassword } = useAuth()
   const location = useLocation()
 
   if (loading) {
@@ -14,6 +14,10 @@ export default function ProtectedRoute({ children, roles }) {
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />
+  }
+
+  if (mustChangePassword && !allowMustChange) {
+    return <Navigate to="/change-password" replace />
   }
 
   if (roles && !roles.includes(role)) {

@@ -45,15 +45,24 @@ async def generate_stream_ticket(
 
 
 def _generate_mjpeg_raw(cam: WebcamSource) -> Generator[bytes, None, None]:
+    from backend.app.vision.preview_tracker import PreviewFaceTracker, draw_preview_overlay
+
     if not cam.is_open():
         cam.open()
+    tracker = PreviewFaceTracker(
+        detect_interval=3,
+        max_missed_frames=6,
+        max_missed_seconds=0.45,
+    )
     try:
         while True:
             success, frame = cam.read_frame()
             if not success or frame is None:
                 time.sleep(0.05)
                 continue
-            ret, buffer = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+            tracking = tracker.update(frame)
+            annotated = draw_preview_overlay(frame, tracking)
+            ret, buffer = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 75])
             if not ret:
                 continue
             yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buffer.tobytes() + b"\r\n"

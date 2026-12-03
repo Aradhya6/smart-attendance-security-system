@@ -76,6 +76,16 @@ async def capture_frame(
             detail="Active registration session not found or expired",
         )
 
+    if session.is_full():
+        return FaceCaptureResponse(
+            accepted=False,
+            current_samples=session.current_count(),
+            target_samples=session.target_samples,
+            reason="TARGET_SAMPLES_REACHED",
+            quality_score=None,
+            pose_prompt=session.current_prompt(),
+        )
+
     try:
         cam_idx = int(session.camera_id)
     except ValueError:
@@ -85,7 +95,13 @@ async def capture_frame(
     if not cam.is_open():
         cam.open()
 
-    from backend.app.vision.preprocess import validate_image_quality
+    from backend.app.vision.detector import detect_single_face
+    from backend.app.vision.preprocess import extract_face_crop_with_margin, validate_image_quality
+    import base64
+    import cv2
+    import logging
+
+    cap_logger = logging.getLogger(__name__)
 
     success, frame = cam.read_frame()
     if not success or frame is None:
@@ -94,28 +110,87 @@ async def capture_frame(
             detail="Failed to capture frame from camera",
         )
 
-    # Validate image quality (resolution, brightness, blur)
-    val_res = validate_image_quality(frame)
+    fh, fw = frame.shape[:2]
+    frame_dims = f"{fw}x{fh}"
+
+    # Detect single face first so blur & brightness are evaluated on the face crop
+    face, face_reason = detect_single_face(frame)
+    if face is None:
+        cap_logger.info(
+            "capture_frame: frame=%s rejected reason=%s",
+            frame_dims,
+            face_reason,
+        )
+        return FaceCaptureResponse(
+            accepted=False,
+            current_samples=session.current_count(),
+            target_samples=session.target_samples,
+            reason=face_reason,
+            quality_score=None,
+            pose_prompt=session.current_prompt(),
+            frame_dimensions=frame_dims,
+        )
+
+    eval_crop = extract_face_crop_with_margin(frame, face.bbox, margin_ratio=0.25)
+    ch, cw = eval_crop.shape[:2]
+    crop_dims = f"{cw}x{ch}"
+
+    ok_enc, buf = cv2.imencode(".jpg", eval_crop, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    eval_b64 = base64.b64encode(buf.tobytes()).decode("ascii") if ok_enc else None
+
+    # Validate image quality on the face crop (resolution-aware Laplacian blur + brightness)
+    val_res = validate_image_quality(frame, face_bbox=face.bbox)
+    lap_score = round(val_res.metrics.blur_score, 2) if val_res.metrics else None
+
+    cap_logger.info(
+        "capture_frame: frame=%s face_crop=%s laplacian=%.2f brightness=%.1f accepted=%s reason=%s",
+        frame_dims,
+        crop_dims,
+        val_res.metrics.blur_score if val_res.metrics else 0.0,
+        val_res.metrics.brightness if val_res.metrics else 0.0,
+        val_res.ok,
+        val_res.reason,
+    )
+
     if not val_res.ok:
         return FaceCaptureResponse(
             accepted=False,
-            current_samples=len(session.frames),
+            current_samples=session.current_count(),
             target_samples=session.target_samples,
             reason=val_res.reason,
-            quality_score=val_res.metrics.blur_score if val_res.metrics else None,
+            quality_score=lap_score,
             pose_prompt=session.current_prompt(),
+            evaluated_image_b64=eval_b64,
+            frame_dimensions=frame_dims,
+            crop_dimensions=crop_dims,
         )
 
-    # Add frame in memory
-    count = session.add_frame(frame)
+    # Atomically store untouched full-resolution frame only if below target_samples
+    added, count = session.add_frame(frame)
     next_prompt = session.current_prompt()
+
+    if not added:
+        return FaceCaptureResponse(
+            accepted=False,
+            current_samples=count,
+            target_samples=session.target_samples,
+            reason="TARGET_SAMPLES_REACHED",
+            quality_score=lap_score,
+            pose_prompt=next_prompt,
+            evaluated_image_b64=eval_b64,
+            frame_dimensions=frame_dims,
+            crop_dimensions=crop_dims,
+        )
 
     return FaceCaptureResponse(
         accepted=True,
         current_samples=count,
         target_samples=session.target_samples,
-        quality_score=val_res.metrics.blur_score if val_res.metrics else None,
+        quality_score=lap_score,
         pose_prompt=next_prompt,
+        evaluated_image_b64=eval_b64,
+        frame_dimensions=frame_dims,
+        crop_dimensions=crop_dims,
     )
 
 

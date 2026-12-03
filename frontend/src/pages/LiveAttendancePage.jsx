@@ -18,7 +18,9 @@ export default function LiveAttendancePage() {
   const [cameras, setCameras] = useState([])
   const [workers, setWorkers] = useState([])
   const [selectedCameraId, setSelectedCameraId] = useState('')
-  const [sessionLabel, setSessionLabel] = useState('DEFAULT')
+  const [activeLecture, setActiveLecture] = useState(null)
+  const [manualFallback, setManualFallback] = useState(false)
+  const [sessionLabel, setSessionLabel] = useState('')
   const [streamUrl, setStreamUrl] = useState('')
   const [records, setRecords] = useState([])
   const [activeStudents, setActiveStudents] = useState([])
@@ -36,14 +38,19 @@ export default function LiveAttendancePage() {
 
   const loadState = useCallback(async () => {
     try {
-      const [camList, workerList, stuList] = await Promise.all([
+      const [camList, workerList, stuList, activeLec] = await Promise.all([
         api.listCameras(),
         api.listWorkers(),
         api.listStudents({ status: 'ACTIVE', size: 100 }),
+        api.getActiveLecture(selectedCameraId || undefined).catch(() => null),
       ])
       setCameras(camList || [])
       setWorkers(workerList || [])
       setActiveStudents(stuList?.items || [])
+      setActiveLecture(activeLec || null)
+      if (activeLec?.session_label && !manualFallback) {
+        setSessionLabel(activeLec.session_label)
+      }
 
       setSelectedCameraId((prev) => {
         if (prev && camList.some((c) => c.id === prev)) return prev
@@ -58,9 +65,14 @@ export default function LiveAttendancePage() {
   }, [])
 
   const loadSessionAttendance = useCallback(async () => {
+    const labelToQuery = activeLecture?.session_label || (manualFallback ? sessionLabel : '')
+    if (!labelToQuery) {
+      setRecords([])
+      return
+    }
     try {
       const data = await api.listAttendance({
-        session_label: sessionLabel || 'DEFAULT',
+        session_label: labelToQuery,
         from_date: today,
         to_date: today,
         size: 200,
@@ -69,7 +81,7 @@ export default function LiveAttendancePage() {
     } catch (err) {
       setError(err.message)
     }
-  }, [sessionLabel, today])
+  }, [activeLecture, manualFallback, sessionLabel, today])
 
   useEffect(() => {
     loadState()
@@ -111,15 +123,21 @@ export default function LiveAttendancePage() {
 
   const handleStart = async () => {
     if (!selectedCameraId) return
+    const effectiveLabel = activeLecture?.session_label || (manualFallback ? sessionLabel.trim() : '')
+    if (!activeLecture && !effectiveLabel) {
+      setError('No active timetable lecture found. Attendance cannot start outside scheduled lecture hours unless manual fallback is enabled.')
+      return
+    }
     setBusy(true)
     setError('')
     setNotice('')
     try {
       const res = await api.startWorker(selectedCameraId, {
-        sessionLabel: sessionLabel || 'DEFAULT',
+        sessionLabel: effectiveLabel,
         mode: 'attendance',
+        requireTimetable: !manualFallback,
       })
-      setNotice(`Attendance worker ${res.status} (${sessionLabel || 'DEFAULT'}).`)
+      setNotice(`Attendance worker ${res.status} (${effectiveLabel}).`)
       await loadState()
       await loadSessionAttendance()
     } catch (err) {
@@ -213,14 +231,50 @@ export default function LiveAttendancePage() {
           </div>
 
           <div className="field" style={{ marginBottom: 0 }}>
-            <label className="field-label">Attendance Session Label</label>
-            <input
-              className="input"
-              value={sessionLabel}
-              onChange={(e) => setSessionLabel(e.target.value)}
-              placeholder="e.g. DEFAULT, CSE_101"
-              disabled={isRunning}
-            />
+            <label className="field-label">Active Timetable Session</label>
+            {activeLecture ? (
+              <div style={{ padding: '8px 12px', borderRadius: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border)' }}>
+                <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                  {activeLecture.subject_name} ({activeLecture.subject_code})
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  {activeLecture.department}-{activeLecture.section} (Year {activeLecture.year}) · {activeLecture.actual_faculty_name}
+                  {activeLecture.actual_faculty_id !== activeLecture.original_faculty_id && ` (Sub for ${activeLecture.original_faculty_name})`}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {activeLecture.classroom} · {activeLecture.lecture_date} · {String(activeLecture.start_time).slice(0, 5)}–{String(activeLecture.end_time).slice(0, 5)}
+                </div>
+                <div style={{ fontSize: 11.5, fontFamily: 'monospace', color: 'var(--primary)', marginTop: 4 }}>
+                  {activeLecture.session_label}
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div style={{ fontSize: 12.5, color: 'var(--warning)', marginBottom: 6 }}>
+                  No active scheduled lecture at this time.
+                </div>
+                {isAdmin && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, marginBottom: 6, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={manualFallback}
+                      onChange={(e) => setManualFallback(e.target.checked)}
+                      disabled={isRunning}
+                    />
+                    <span>Authorized Manual Session Fallback</span>
+                  </label>
+                )}
+                {manualFallback && (
+                  <input
+                    className="input"
+                    value={sessionLabel}
+                    onChange={(e) => setSessionLabel(e.target.value)}
+                    placeholder="Manual session label"
+                    disabled={isRunning}
+                  />
+                )}
+              </div>
+            )}
           </div>
 
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

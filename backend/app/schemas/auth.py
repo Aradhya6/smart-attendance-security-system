@@ -36,10 +36,16 @@ class ResetPasswordRequest(BaseModel):
     new_password: str
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
+    must_change_password: bool = False
 
 
 class UserResponse(BaseModel):
@@ -49,6 +55,7 @@ class UserResponse(BaseModel):
     role: str
     student_id: Optional[uuid.UUID] = None
     is_active: bool
+    must_change_password: bool = False
     last_login_at: Optional[datetime] = None
     created_at: datetime
 

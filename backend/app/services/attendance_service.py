@@ -32,10 +32,23 @@ logger = logging.getLogger(__name__)
 class AttendanceService:
     """Thread-safe attendance handler wired into the camera worker."""
 
-    def __init__(self, session_label: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        session_label: Optional[str] = None,
+        lecture_session_id: Optional[uuid.UUID] = None,
+        timetable_entry_id: Optional[uuid.UUID] = None,
+        subject_id: Optional[uuid.UUID] = None,
+        conducted_by_faculty_id: Optional[uuid.UUID] = None,
+        require_timetable: bool = False,
+    ) -> None:
         settings = get_settings()
         self._cooldown = settings.attendance_cooldown_seconds
         self._session_label = session_label or settings.attendance_session_label
+        self._lecture_session_id = lecture_session_id
+        self._timetable_entry_id = timetable_entry_id
+        self._subject_id = subject_id
+        self._conducted_by_faculty_id = conducted_by_faculty_id
+        self._require_timetable = require_timetable
         self._late_after = settings.attendance_late_after  # "HH:MM" or ""
         self._tz = pytz.timezone(settings.app_timezone)
 
@@ -83,8 +96,44 @@ class AttendanceService:
 
         from backend.app.db.session import SessionLocal
         from backend.app.models.student import Student
+        from backend.app.models.timetable import LectureSession
+        from backend.app.services.timetable_service import ATTENDANCE_GRACE_MINUTES, _add_minutes_to_time
 
         with SessionLocal() as db:
+            lecture_session = None
+            if self._lecture_session_id is not None:
+                lecture_session = db.get(LectureSession, self._lecture_session_id)
+                if lecture_session is None or lecture_session.status == "CANCELLED":
+                    logger.info(
+                        "AttendanceService: lecture_session %s missing or CANCELLED; skipping mark",
+                        self._lecture_session_id,
+                    )
+                    return
+                if lecture_session.lecture_date != today:
+                    logger.info("AttendanceService: lecture_date %s != today %s; skipping", lecture_session.lecture_date, today)
+                    return
+                win_start = _add_minutes_to_time(lecture_session.start_time, -ATTENDANCE_GRACE_MINUTES)
+                win_end = _add_minutes_to_time(lecture_session.end_time, ATTENDANCE_GRACE_MINUTES)
+                if not (win_start <= now_local.time() <= win_end):
+                    logger.info("AttendanceService: outside permitted lecture window (%s-%s); skipping", win_start, win_end)
+                    return
+                session_label = lecture_session.session_label
+                # Check duplicate for this lecture_session_id
+                dup = db.execute(
+                    text("SELECT 1 FROM attendance_records WHERE student_id = :sid AND lecture_session_id = :lsid LIMIT 1"),
+                    {"sid": str(student_uuid), "lsid": str(lecture_session.id)},
+                ).first()
+                if dup:
+                    return
+                # Compute LATE based on lecture start_time + 10 min if ATTENDANCE_LATE_AFTER not set
+                if not self._late_after:
+                    late_cutoff = _add_minutes_to_time(lecture_session.start_time, 10)
+                    if now_local.time() > late_cutoff:
+                        status = "LATE"
+            elif self._require_timetable:
+                logger.info("AttendanceService: require_timetable=True with no active lecture; skipping mark")
+                return
+
             # Verify student is active
             student = db.get(Student, student_uuid)
             is_active = getattr(student, "is_active", False)
@@ -98,10 +147,12 @@ class AttendanceService:
                     text("""
                         INSERT INTO attendance_records
                             (id, student_id, camera_id, attendance_date, session_label,
+                             timetable_entry_id, lecture_session_id, subject_id, conducted_by_faculty_id,
                              marked_at, status, similarity, method, created_at)
                         VALUES
                             (gen_random_uuid(), :student_id, :camera_id, :att_date,
-                             :session_label, :marked_at, :status, :similarity, 'AUTO', NOW())
+                             :session_label, :tt_id, :ls_id, :subj_id, :fac_id,
+                             :marked_at, :status, :similarity, 'AUTO', NOW())
                         ON CONFLICT (student_id, attendance_date, session_label) DO NOTHING
                     """),
                     {
@@ -109,6 +160,10 @@ class AttendanceService:
                         "camera_id": str(camera_id),
                         "att_date": today,
                         "session_label": session_label,
+                        "tt_id": str(lecture_session.timetable_entry_id) if lecture_session else (str(self._timetable_entry_id) if self._timetable_entry_id else None),
+                        "ls_id": str(lecture_session.id) if lecture_session else None,
+                        "subj_id": str(lecture_session.subject_id) if lecture_session else (str(self._subject_id) if self._subject_id else None),
+                        "fac_id": str(lecture_session.actual_faculty_id) if lecture_session else (str(self._conducted_by_faculty_id) if self._conducted_by_faculty_id else None),
                         "marked_at": marked_at,
                         "status": status,
                         "similarity": face_result.similarity,

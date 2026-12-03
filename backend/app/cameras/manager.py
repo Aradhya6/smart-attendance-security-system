@@ -25,6 +25,7 @@ class CameraManager:
         db: Session,
         session_label: Optional[str] = None,
         mode: str = "attendance",
+        require_timetable: bool = False,
     ) -> str:
         """Start a worker for the given camera in 'attendance' or 'security' mode."""
         from backend.app.cameras.webcam import WebcamSource
@@ -101,9 +102,28 @@ class CameraManager:
         )
 
         if mode == "attendance":
-            # Wire attendance handler with session_label
+            # Resolve active lecture from timetable if available
             from backend.app.services.attendance_service import AttendanceService
-            att_service = AttendanceService(session_label=session_label)
+            from backend.app.services.timetable_service import TimetableService
+
+            active_lecture = TimetableService(db).resolve_active_lecture(camera_id=camera_id)
+            if require_timetable and active_lecture is None:
+                raise ValueError("No active lecture found in the timetable for this camera and time.")
+
+            if active_lecture is not None:
+                att_service = AttendanceService(
+                    session_label=active_lecture.session_label,
+                    lecture_session_id=active_lecture.id,
+                    timetable_entry_id=active_lecture.timetable_entry_id,
+                    subject_id=active_lecture.subject_id,
+                    conducted_by_faculty_id=active_lecture.actual_faculty_id,
+                    require_timetable=True,
+                )
+            else:
+                att_service = AttendanceService(
+                    session_label=session_label,
+                    require_timetable=require_timetable,
+                )
             worker.add_observer(att_service.handle_confirmed)
 
             # Wire detection event handler (Phase 17)

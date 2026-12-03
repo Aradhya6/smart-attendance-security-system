@@ -33,6 +33,9 @@ class Student(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     department: Mapped[str] = mapped_column(String(80), nullable=False)
     year: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    section: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="A", server_default=text("'A'")
+    )
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="ACTIVE", server_default=text("'ACTIVE'")
     )

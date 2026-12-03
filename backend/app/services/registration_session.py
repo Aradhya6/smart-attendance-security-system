@@ -6,7 +6,7 @@ import secrets
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 # Guided pose prompts for registration
@@ -46,10 +46,21 @@ class RegistrationSession:
     def is_expired(self) -> bool:
         return time.time() > self.expires_at
 
-    def add_frame(self, frame: np.ndarray) -> int:
+    def current_count(self) -> int:
         with self.lock:
-            self.frames.append(frame)
             return len(self.frames)
+
+    def is_full(self) -> bool:
+        with self.lock:
+            return len(self.frames) >= self.target_samples
+
+    def add_frame(self, frame: np.ndarray) -> Tuple[bool, int]:
+        """Atomically append frame only if below target_samples."""
+        with self.lock:
+            if len(self.frames) >= self.target_samples:
+                return False, len(self.frames)
+            self.frames.append(frame)
+            return True, len(self.frames)
 
     def current_prompt(self) -> str:
         with self.lock:

@@ -9,6 +9,8 @@ export function getHomePathForRole(role) {
       return '/security'
     case 'STUDENT':
       return '/student'
+    case 'FACULTY':
+      return '/timetable'
     default:
       return '/'
   }
@@ -81,10 +83,13 @@ export function AuthProvider({ children }) {
         isAdmin: user?.role === 'ADMIN',
         isSecurity: user?.role === 'SECURITY',
         isStudent: user?.role === 'STUDENT',
+        isFaculty: user?.role === 'FACULTY',
+        mustChangePassword: Boolean(user?.must_change_password),
         homePath: getHomePathForRole(user?.role),
         loading,
         sessionNotice,
         clearSessionNotice: () => setSessionNotice(''),
+        refreshProfile,
         login,
         signup,
         logout,

@@ -11,6 +11,7 @@ def test_create_student_admin_ok(client, admin_token, db_session):
     """Admin can create a new student successfully."""
     payload = {
         "student_id": "001",
+        "email": "alice.001@campus.edu",
         "name": "Alice Johnson",
         "department": "Computer Science",
         "year": 3,
@@ -49,6 +50,7 @@ def test_create_student_duplicate_id_409(client, admin_token):
     """Creating student with existing student_id returns 409 Conflict."""
     payload = {
         "student_id": "002",
+        "email": "bob.002@campus.edu",
         "name": "Bob Smith",
         "department": "IT",
         "year": 2,
@@ -94,7 +96,7 @@ def test_operator_cannot_create_or_edit_or_delete_403(client, operator_token, ad
     # Operator create -> 403
     res_create = client.post(
         "/api/v1/students",
-        json={"student_id": "004", "name": "Charlie", "department": "ME", "year": 1},
+        json={"student_id": "004", "email": "charlie.004@campus.edu", "name": "Charlie", "department": "ME", "year": 1},
         headers={"Authorization": f"Bearer {operator_token}"},
     )
     assert res_create.status_code == 403
@@ -103,7 +105,7 @@ def test_operator_cannot_create_or_edit_or_delete_403(client, operator_token, ad
     # Admin creates student first
     res_adm = client.post(
         "/api/v1/students",
-        json={"student_id": "004", "name": "Charlie", "department": "ME", "year": 1},
+        json={"student_id": "004", "email": "charlie.004@campus.edu", "name": "Charlie", "department": "ME", "year": 1},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     student_uuid = res_adm.json()["id"]
@@ -129,12 +131,12 @@ def test_operator_and_admin_can_list_and_search_students(client, admin_token, op
     # Seed 2 students via admin
     client.post(
         "/api/v1/students",
-        json={"student_id": "CSE-101", "name": "David Miller", "department": "CSE", "year": 3},
+        json={"student_id": "CSE-101", "email": "david.101@campus.edu", "name": "David Miller", "department": "CSE", "year": 3},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     client.post(
         "/api/v1/students",
-        json={"student_id": "ECE-201", "name": "Diana Ross", "department": "ECE", "year": 2},
+        json={"student_id": "ECE-201", "email": "diana.201@campus.edu", "name": "Diana Ross", "department": "ECE", "year": 2},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
 
@@ -175,7 +177,7 @@ def test_student_deactivate_sets_inactive_keeps_row(client, admin_token, db_sess
     """Deleting a student soft-deactivates (status='INACTIVE') and retains DB row."""
     res_create = client.post(
         "/api/v1/students",
-        json={"student_id": "DEL-01", "name": "To Delete", "department": "Civil", "year": 4},
+        json={"student_id": "DEL-01", "email": "del01@campus.edu", "name": "To Delete", "department": "Civil", "year": 4},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     student_id = res_create.json()["id"]
@@ -199,3 +201,58 @@ def test_student_deactivate_sets_inactive_keeps_row(client, admin_token, db_sess
         )
     ).scalars().all()
     assert len(logs) == 1
+
+
+def test_admin_auto_generates_uuid_login_id_and_linked_user(client, admin_token, db_session):
+    """Admin creation auto-generates UUID<YY><NNN>, creates linked User, and returns temp password once."""
+    import re
+    from backend.app.models.user import User
+
+    r1 = client.post(
+        "/api/v1/students",
+        json={
+            "name": "Auto Student One",
+            "email": f"auto1_{uuid.uuid4().hex[:6]}@campus.edu",
+            "department": "CSE",
+            "year": 1,
+            "consent": True,
+        },
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert r1.status_code == 201, r1.text
+    d1 = r1.json()
+    assert re.match(r"^UUID\d{2}\d{3,}$", d1["student_id"]), d1["student_id"]
+    assert d1.get("temporary_password") == d1["student_id"]
+
+    r2 = client.post(
+        "/api/v1/students",
+        json={
+            "name": "Auto Student Two",
+            "email": f"auto2_{uuid.uuid4().hex[:6]}@campus.edu",
+            "department": "ECE",
+            "year": 2,
+            "consent": True,
+        },
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert r2.status_code == 201, r2.text
+    d2 = r2.json()
+    assert re.match(r"^UUID\d{2}\d{3,}$", d2["student_id"]), d2["student_id"]
+    assert d2["student_id"] != d1["student_id"]
+
+    # Temporary password is not stored in plaintext or returned on GET
+    get_res = client.get(
+        f"/api/v1/students/{d1['id']}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert get_res.status_code == 200
+    assert "temporary_password" not in get_res.json()
+
+    linked_user = db_session.execute(
+        select(User).where(User.student_id == uuid.UUID(d1["id"]))
+    ).scalar_one_or_none()
+    assert linked_user is not None
+    assert linked_user.role == "STUDENT"
+    assert linked_user.username == d1["student_id"]
+    assert linked_user.must_change_password is True
+    assert linked_user.password_hash != d1["temporary_password"]
