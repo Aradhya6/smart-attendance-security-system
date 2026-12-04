@@ -292,7 +292,7 @@ class TimetableService:
         day_of_week: int,
         start_time: time,
         end_time: time,
-        faculty_id: uuid.UUID,
+        faculty_id: Optional[uuid.UUID],
         classroom: str,
         department: str,
         year: int,
@@ -314,7 +314,7 @@ class TimetableService:
         for e in entries:
             if not _times_overlap(start_time, end_time, e.start_time, e.end_time):
                 continue
-            if e.faculty_id == faculty_id:
+            if faculty_id is not None and e.faculty_id == faculty_id:
                 raise HTTPException(
                     status_code=409,
                     detail=f"Faculty schedule conflict on day {day_of_week} ({e.start_time}-{e.end_time}).",
@@ -337,9 +337,11 @@ class TimetableService:
 
     def create_timetable_entry(self, data: TimetableEntryCreate, actor: User) -> TimetableEntryResponse:
         subject = self.db.get(Subject, data.subject_id)
-        faculty = self.db.get(Faculty, data.faculty_id)
-        if not subject or not faculty:
-            raise HTTPException(status_code=404, detail="Subject or Faculty not found.")
+        if not subject:
+            raise HTTPException(status_code=404, detail="Subject not found.")
+        faculty = self.db.get(Faculty, data.faculty_id) if data.faculty_id else None
+        if data.faculty_id and not faculty:
+            raise HTTPException(status_code=404, detail="Faculty not found.")
 
         self._check_timetable_conflicts(
             day_of_week=data.day_of_week,
@@ -359,6 +361,7 @@ class TimetableService:
         entry = TimetableEntry(
             subject_id=data.subject_id,
             faculty_id=data.faculty_id,
+            session_type=data.session_type,
             classroom=data.classroom.strip(),
             camera_id=data.camera_id,
             department=data.department.strip(),
@@ -379,7 +382,7 @@ class TimetableService:
         create_audit_log(
             self.db, action="TIMETABLE_CREATE", entity_type="TIMETABLE",
             actor_user_id=actor.id, entity_id=str(entry.id),
-            details={"subject": subject.code, "faculty": faculty.faculty_code, "day": data.day_of_week},
+            details={"subject": subject.code, "faculty": faculty.faculty_code if faculty else "UNASSIGNED", "day": data.day_of_week},
         )
         return self._to_timetable_response(entry, subject, faculty)
 
@@ -394,7 +397,7 @@ class TimetableService:
         stmt = (
             select(TimetableEntry, Subject, Faculty)
             .join(Subject, TimetableEntry.subject_id == Subject.id)
-            .join(Faculty, TimetableEntry.faculty_id == Faculty.id)
+            .outerjoin(Faculty, TimetableEntry.faculty_id == Faculty.id)
             .where(TimetableEntry.is_active.is_(True))
         )
         if department:
@@ -413,15 +416,16 @@ class TimetableService:
         ).all()
         return [self._to_timetable_response(e, s, f) for e, s, f in rows]
 
-    def _to_timetable_response(self, e: TimetableEntry, s: Subject, f: Faculty) -> TimetableEntryResponse:
+    def _to_timetable_response(self, e: TimetableEntry, s: Subject, f: Optional[Faculty]) -> TimetableEntryResponse:
         return TimetableEntryResponse(
             id=e.id,
             subject_id=e.subject_id,
             subject_code=s.code,
             subject_name=s.name,
             faculty_id=e.faculty_id,
-            faculty_name=f.name,
-            faculty_code=f.faculty_code,
+            faculty_name=f.name if f else "Unassigned",
+            faculty_code=f.faculty_code if f else "",
+            session_type=e.session_type,
             classroom=e.classroom,
             camera_id=e.camera_id,
             department=e.department,
@@ -550,6 +554,7 @@ class TimetableService:
             original_end_time=entry.end_time,
             session_label=label,
             status="SCHEDULED",
+            session_type=entry.session_type,
         )
         self.db.add(ls)
         self.db.flush()
@@ -599,6 +604,10 @@ class TimetableService:
             )
         entries = self.db.execute(tt_stmt).scalars().all()
         for entry in entries:
+            if entry.effective_from and today < entry.effective_from:
+                continue
+            if entry.effective_until and today > entry.effective_until:
+                continue
             # Check if this entry already has a LectureSession for `original_date == today`
             # (e.g., if it was CANCELLED or RESCHEDULED away from today, do NOT re-activate!)
             override = self.db.execute(
@@ -622,8 +631,8 @@ class TimetableService:
 
     def _to_lecture_response(self, ls: LectureSession) -> LectureSessionResponse:
         subj = self.db.get(Subject, ls.subject_id)
-        orig_fac = self.db.get(Faculty, ls.original_faculty_id)
-        act_fac = self.db.get(Faculty, ls.actual_faculty_id)
+        orig_fac = self.db.get(Faculty, ls.original_faculty_id) if ls.original_faculty_id else None
+        act_fac = self.db.get(Faculty, ls.actual_faculty_id) if ls.actual_faculty_id else None
         return LectureSessionResponse(
             id=ls.id,
             timetable_entry_id=ls.timetable_entry_id,
@@ -631,9 +640,10 @@ class TimetableService:
             subject_code=subj.code if subj else "",
             subject_name=subj.name if subj else "",
             original_faculty_id=ls.original_faculty_id,
-            original_faculty_name=orig_fac.name if orig_fac else "",
+            original_faculty_name=orig_fac.name if orig_fac else "Unassigned",
             actual_faculty_id=ls.actual_faculty_id,
-            actual_faculty_name=act_fac.name if act_fac else "",
+            actual_faculty_name=act_fac.name if act_fac else "Unassigned",
+            session_type=ls.session_type,
             classroom=ls.classroom,
             camera_id=ls.camera_id,
             department=ls.department,
@@ -666,7 +676,7 @@ class TimetableService:
 
     def _get_affected_user_ids(self, entry: TimetableEntry, extra_faculty_id: Optional[uuid.UUID] = None) -> List[uuid.UUID]:
         uids: List[uuid.UUID] = []
-        fac = self.db.get(Faculty, entry.faculty_id)
+        fac = self.db.get(Faculty, entry.faculty_id) if entry.faculty_id else None
         if fac and fac.user_id:
             uids.append(fac.user_id)
         if extra_faculty_id:
@@ -793,6 +803,8 @@ class TimetableService:
         e2 = self.db.get(TimetableEntry, data.target_timetable_entry_id)
         if not e1 or not e2:
             raise HTTPException(status_code=404, detail="Timetable entry not found.")
+        if e1.faculty_id is None or e2.faculty_id is None:
+            raise HTTPException(status_code=400, detail="Both lectures must have assigned faculty to swap.")
         if e1.faculty_id == e2.faculty_id:
             raise HTTPException(status_code=400, detail="Cannot swap lectures belonging to the same faculty.")
 
@@ -898,9 +910,10 @@ class TimetableService:
             raise HTTPException(status_code=400, detail="Proposed end time must be after start time.")
 
         classroom = (data.proposed_classroom or entry.classroom).strip()
-        self._check_faculty_date_availability(
-            entry.faculty_id, data.proposed_date, data.proposed_start_time, data.proposed_end_time, exclude_tt_id=entry.id
-        )
+        if entry.faculty_id is not None:
+            self._check_faculty_date_availability(
+                entry.faculty_id, data.proposed_date, data.proposed_start_time, data.proposed_end_time, exclude_tt_id=entry.id
+            )
         self._check_classroom_date_availability(
             classroom, data.proposed_date, data.proposed_start_time, data.proposed_end_time, exclude_tt_id=entry.id
         )
@@ -1225,7 +1238,7 @@ class TimetableService:
                 )
                 .limit(1)
             ).scalar_one_or_none()
-            fac = self.db.get(Faculty, tt.faculty_id) if tt else None
+            fac = self.db.get(Faculty, tt.faculty_id) if (tt and tt.faculty_id) else None
 
             cards.append(
                 SubjectAttendanceCard(
@@ -1321,8 +1334,8 @@ class TimetableService:
 
             for ls in sessions:
                 att = att_map.get(ls.id)
-                orig_fac = self.db.get(Faculty, ls.original_faculty_id)
-                act_fac = self.db.get(Faculty, ls.actual_faculty_id)
+                orig_fac = self.db.get(Faculty, ls.original_faculty_id) if ls.original_faculty_id else None
+                act_fac = self.db.get(Faculty, ls.actual_faculty_id) if ls.actual_faculty_id else None
                 if att is not None:
                     hist_status = att.status
                 elif ls.lecture_date == today and ls.end_time > now_t:

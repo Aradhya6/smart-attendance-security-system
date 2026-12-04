@@ -362,8 +362,12 @@ export default function TimetablePage() {
 
       <div className="card" style={{ marginBottom: 20 }}>
         <div className="card-header">
-          <h3 className="card-title"><CalendarDays size={16} style={{ marginRight: 6 }} />Weekly Timetable</h3>
-          <span className="card-sub">{entries.length} scheduled slot(s)</span>
+          <div>
+            <h3 className="card-title"><CalendarDays size={16} style={{ marginRight: 6 }} />Weekly Timetable</h3>
+            <span className="card-sub">
+              {entries.length} scheduled teaching slot(s) · Non-teaching breaks: 11:50–12:20 (Tea Break), 13:15–14:00 (Lunch Break)
+            </span>
+          </div>
         </div>
 
         {entries.length === 0 ? (
@@ -391,7 +395,12 @@ export default function TimetablePage() {
                 {entries.map((e) => (
                   <tr key={e.id}>
                     <td><strong>{DAYS[e.day_of_week] || e.day_of_week}</strong></td>
-                    <td>Lecture {e.lecture_number}</td>
+                    <td>
+                      Lecture {e.lecture_number}
+                      {e.session_type && e.session_type !== 'LECTURE' && (
+                        <div style={{ marginTop: 2 }}><Badge tone="info">{e.session_type}</Badge></div>
+                      )}
+                    </td>
                     <td>{String(e.start_time).slice(0, 5)} – {String(e.end_time).slice(0, 5)}</td>
                     <td>
                       <strong>{e.subject_name}</strong>

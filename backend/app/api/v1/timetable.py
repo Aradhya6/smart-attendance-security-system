@@ -93,6 +93,16 @@ def materialize_past_sessions(
     return {"materialized_count": count}
 
 
+@router.post("/import-official-7a")
+def import_official_7th_sem_div_a_endpoint(
+    current_user: User = Depends(require_role("ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """Idempotently import the official 7th Semester CSE Division-A timetable."""
+    from backend.app.services.official_timetable_importer import import_official_7th_sem_div_a
+    return import_official_7th_sem_div_a(db)
+
+
 # ------------------------------------------------------------------
 # Faculty & Subjects
 # ------------------------------------------------------------------
